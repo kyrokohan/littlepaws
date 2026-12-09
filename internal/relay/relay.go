@@ -20,14 +20,15 @@ import (
 const drainGrace = 250 * time.Millisecond
 
 // Run starts cmd on a new pseudo-terminal the size of in, puts in into raw mode, copies bytes
-// both ways until the child exits, restores in, and returns the child's exit status.
-func Run(in, out *os.File, cmd *exec.Cmd) (int, error) {
+// both ways until the child exits, restores in, and returns the child's exit status. Each chunk
+// of the child's output is one write to out. resized, if not nil, hears each new size.
+func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int)) (int, error) {
 	master, slave, err := openPTY()
 	if err != nil {
 		return 0, err
 	}
 	defer master.Close()
-	if err := copySize(master, in); err != nil {
+	if _, err := copySize(master, in); err != nil {
 		slave.Close()
 		return 0, err
 	}
@@ -59,8 +60,19 @@ func Run(in, out *os.File, cmd *exec.Cmd) (int, error) {
 
 	outDone := make(chan struct{})
 	go func() {
-		io.Copy(out, master)
-		close(outDone)
+		defer close(outDone)
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := master.Read(buf)
+			if n > 0 {
+				if _, err := out.Write(buf[:n]); err != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
 	}()
 	// shortcut: this goroutine stays blocked reading in after Run returns, harmless while the
 	// process exits right after; a caller that lives on needs a read it can cancel.
@@ -71,7 +83,9 @@ func Run(in, out *os.File, cmd *exec.Cmd) (int, error) {
 	for {
 		select {
 		case <-winch:
-			copySize(master, in)
+			if ws, err := copySize(master, in); err == nil && resized != nil {
+				resized(int(ws.Col), int(ws.Row))
+			}
 		case <-hangup:
 			cmd.Process.Signal(unix.SIGHUP)
 		case err := <-exited:
@@ -88,13 +102,14 @@ func Run(in, out *os.File, cmd *exec.Cmd) (int, error) {
 	}
 }
 
-// copySize gives the pseudo-terminal the size of tty; the kernel tells the child with SIGWINCH.
-func copySize(master, tty *os.File) error {
+// copySize gives the pseudo-terminal the size of tty, and returns it; the kernel tells the child
+// with SIGWINCH.
+func copySize(master, tty *os.File) (*unix.Winsize, error) {
 	ws, err := unix.IoctlGetWinsize(int(tty.Fd()), unix.TIOCGWINSZ)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, ws)
+	return ws, unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, ws)
 }
 
 // exitStatus is the status a shell reports: the exit code, or 128 plus the signal that killed it.

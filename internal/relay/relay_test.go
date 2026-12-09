@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -75,8 +76,9 @@ type session struct {
 	before *unix.Termios // tty's settings before the relay started
 	done   chan result
 
-	mu  sync.Mutex
-	got []byte
+	mu    sync.Mutex
+	got   []byte
+	sizes []string // what the relay reported after each resize
 }
 
 type result struct {
@@ -115,7 +117,11 @@ func start(t *testing.T, mode string) *session {
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), childEnv+"="+mode)
 	go func() {
-		status, err := Run(tty, tty, cmd)
+		status, err := Run(tty, tty, cmd, func(cols, rows int) {
+			s.mu.Lock()
+			s.sizes = append(s.sizes, fmt.Sprintf("%dx%d", cols, rows))
+			s.mu.Unlock()
+		})
 		s.done <- result{status, err}
 	}()
 	return s
@@ -214,6 +220,11 @@ func TestResizeReachesChild(t *testing.T) {
 	syscall.Kill(os.Getpid(), syscall.SIGWINCH)
 	s.waitFor(t, "the new size", contains("size 40 120"))
 	s.wait(t)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Equal(s.sizes, []string{"120x40"}) {
+		t.Fatalf("resizes reported %v, want [120x40]", s.sizes)
+	}
 }
 
 func TestExitStatusPassesThrough(t *testing.T) {
