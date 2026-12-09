@@ -64,17 +64,23 @@ func run() int {
 	return status
 }
 
-// blink shows a two-cell magenta block at the top right, on and off twice a second: the spike's
-// stand-in for a pet.
+// blink shows a two-cell magenta block at the right end of the topmost row free there, on and
+// off twice a second: the spike's stand-in for a pet.
 func blink(ov *overlay.Overlay, shadow *screen.Screen) {
 	on := false
 	for range time.Tick(500 * time.Millisecond) {
 		on = !on
 		var cells []overlay.Cell
 		if on {
-			cols, _ := shadow.Size()
+			cols, rows := shadow.Size()
 			// The last column stays free, so the block takes the two before it.
-			cells = []overlay.Cell{{X: cols - 3, Glyph: ' ', BG: 201}, {X: cols - 2, Glyph: ' ', BG: 201}}
+			x := cols - 3
+			for y := range rows {
+				if shadow.At(x, y) == screen.Blank && shadow.At(x+1, y) == screen.Blank && shadow.Plain(y) {
+					cells = []overlay.Cell{{X: x, Y: y, Glyph: ' ', BG: 201}, {X: x + 1, Y: y, Glyph: ' ', BG: 201}}
+					break
+				}
+			}
 		}
 		ov.Show(cells)
 	}
