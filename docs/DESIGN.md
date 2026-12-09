@@ -22,12 +22,15 @@ Text is ground. When the text under the pet goes away, after `clear` for example
 5. Draw nothing when any of these holds:
    - the alternate screen is on;
    - the child has its own saved cursor outstanding;
-   - a scroll region or origin mode is set;
+   - a scroll region, origin mode or insert mode is set;
+   - the child's own synchronized update is open;
    - the cursor is in the last column;
    - output arrived in the last ~50 ms;
-   - the row holds wide, combining or ambiguous-width characters;
-   - a resize has not been re-synced.
+   - the row holds anything but ASCII, since wide, combining and ambiguous-width characters are where the shadow and the terminal disagree;
+   - the screen has not been fully cleared since littlepaws started or the window was resized. Re-syncing without a clear comes with #8.
 6. A pet that is not moving writes zero bytes.
+
+Pets never use the last column, where a character leaves the cursor waiting to wrap.
 
 ## Extension points
 

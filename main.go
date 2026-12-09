@@ -4,15 +4,16 @@ package main
 import (
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
+	"github.com/kyrokohan/littlepaws/internal/overlay"
 	"github.com/kyrokohan/littlepaws/internal/relay"
 	"github.com/kyrokohan/littlepaws/internal/screen"
 )
@@ -52,13 +53,31 @@ func run() int {
 	}
 	cmd := exec.Command(shell)
 	cmd.Env = append(os.Environ(), envPID+"="+strconv.Itoa(os.Getpid()))
-	// The terminal gets each chunk first; the shadow plays it after.
-	status, err := relay.Run(os.Stdin, io.MultiWriter(os.Stdout, shadow), cmd, shadow.Resize)
+	ov := overlay.New(os.Stdout, shadow)
+	go blink(ov, shadow)
+	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize)
+	ov.Close()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "littlepaws:", err)
 		return 1
 	}
 	return status
+}
+
+// blink shows a two-cell magenta block at the top right, on and off twice a second: the spike's
+// stand-in for a pet.
+func blink(ov *overlay.Overlay, shadow *screen.Screen) {
+	on := false
+	for range time.Tick(500 * time.Millisecond) {
+		on = !on
+		var cells []overlay.Cell
+		if on {
+			cols, _ := shadow.Size()
+			// The last column stays free, so the block takes the two before it.
+			cells = []overlay.Cell{{X: cols - 3, Glyph: ' ', BG: 201}, {X: cols - 2, Glyph: ' ', BG: 201}}
+		}
+		ov.Show(cells)
+	}
 }
 
 // dumpOnSignal writes the shadow's mask to path on each SIGUSR1.

@@ -1,0 +1,388 @@
+package overlay
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"charm.land/cvt"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kyrokohan/littlepaws/internal/screen"
+)
+
+// rig runs an overlay against two emulators standing in for the user's terminal: ref gets the
+// child's output alone, got gets what the overlay writes. Once the pets are erased, the two must
+// look the same.
+type rig struct {
+	t        *testing.T
+	now      time.Time
+	ref, got *cvt.Emulator
+	ov       *Overlay
+	child    *tracker // the child's output alone, to check where frames land
+	piece    []byte   // the child's output being passed on now
+	frames   int
+}
+
+func newRig(t *testing.T, cols, rows int) *rig {
+	r := &rig{t: t, ref: cvt.NewEmulator(cols, rows), got: cvt.NewEmulator(cols, rows), child: newTracker()}
+	go io.Copy(io.Discard, r.ref)
+	go io.Copy(io.Discard, r.got)
+	shadow := screen.New(cols, rows)
+	t.Cleanup(func() { r.ref.Close(); r.got.Close(); shadow.Close() })
+	r.ov = newOverlay(rigTerm{r}, shadow, func() time.Time { return r.now })
+	return r
+}
+
+// rigTerm is the terminal the overlay writes to.
+type rigTerm struct{ r *rig }
+
+func (w rigTerm) Write(p []byte) (int, error) {
+	r := w.r
+	if len(p) > 0 && len(r.piece) > 0 && &p[0] == &r.piece[0] {
+		r.child.feed(p)
+	} else {
+		if !r.child.ground() {
+			r.t.Errorf("a frame was written inside a sequence: %q", p)
+		}
+		r.frames++
+	}
+	return r.got.Write(p)
+}
+
+// out is the child writing b.
+func (r *rig) out(b []byte) {
+	r.ref.Write(b)
+	r.piece = b
+	r.ov.Write(b)
+	r.piece = nil
+}
+
+func (r *rig) outs(s string) { r.out([]byte(s)) }
+
+// wait lets the output go quiet.
+func (r *rig) wait() { r.now = r.now.Add(quiet) }
+
+// block is a two-cell magenta block at column x of row y.
+func block(x, y int) []Cell {
+	return []Cell{{X: x, Y: y, Glyph: ' ', BG: 201}, {X: x + 1, Y: y, Glyph: ' ', BG: 201}}
+}
+
+// shows reports whether got has the pet colour at column x of row y.
+func (r *rig) shows(x, y int) bool {
+	c := r.got.CellAt(x, y)
+	return c != nil && c.Style.Bg == ansi.IndexedColor(201)
+}
+
+// blank is screen's Blank, for a cell of an emulator here.
+func blank(c *uv.Cell) bool {
+	st := c.Style
+	return c.Content == " " && st.Bg == nil && st.Underline == uv.UnderlineNone &&
+		st.Attrs&(uv.AttrReverse|uv.AttrStrikethrough) == 0
+}
+
+// sameScreens fails the test unless got looks like ref.
+func (r *rig) sameScreens() {
+	r.t.Helper()
+	if r.ref.IsAltScreen() != r.got.IsAltScreen() {
+		r.t.Fatalf("alternate screen: ref %t, got %t", r.ref.IsAltScreen(), r.got.IsAltScreen())
+	}
+	if rc, gc := r.ref.CursorPosition(), r.got.CursorPosition(); rc != gc {
+		r.t.Fatalf("cursor: ref %v, got %v", rc, gc)
+	}
+	for y := range r.ref.Height() {
+		for x := range r.ref.Width() {
+			rc, gc := r.ref.CellAt(x, y), r.got.CellAt(x, y)
+			if blank(rc) != blank(gc) || (!blank(rc) && (rc.Content != gc.Content || rc.Width != gc.Width || !rc.Style.Equal(&gc.Style))) {
+				r.t.Fatalf("cell %d,%d: ref %+v, got %+v\nref:\n%s\ngot:\n%s", x, y, *rc, *gc, r.ref.String(), r.got.String())
+			}
+		}
+	}
+}
+
+const clear = "\x1b[H\x1b[2J"
+
+func TestNothingDrawnUntilCleared(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs("$ ")
+	r.wait()
+	r.ov.Show(block(10, 2))
+	if r.frames != 0 {
+		t.Fatal("drew before the screen was known")
+	}
+	r.outs(clear + "$ ")
+	r.wait()
+	r.ov.sync()
+	if r.frames != 1 || !r.shows(10, 2) || !r.shows(11, 2) {
+		t.Fatalf("after a clear: %d frames, block shown %t", r.frames, r.shows(10, 2))
+	}
+}
+
+func TestWaitsForQuiet(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear + "$ ")
+	r.ov.Show(block(10, 2))
+	if r.frames != 0 {
+		t.Fatal("drew while output was arriving")
+	}
+	r.now = r.now.Add(quiet - time.Millisecond)
+	r.ov.sync()
+	if r.frames != 0 {
+		t.Fatal("drew before the output went quiet")
+	}
+	r.now = r.now.Add(time.Millisecond)
+	r.ov.sync()
+	if r.frames != 1 {
+		t.Fatal("did not draw once the output went quiet")
+	}
+}
+
+func TestErasedBeforeOutput(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear + "$ ")
+	r.wait()
+	r.ov.Show(block(10, 2))
+	r.outs("ls\r\nfile\r\n$ ")
+	if r.shows(10, 2) {
+		t.Fatal("the block stayed through output")
+	}
+	r.sameScreens()
+}
+
+// Pets scroll away with nothing: output that scrolls the screen erases them first.
+func TestNothingScrollsAway(t *testing.T) {
+	r := newRig(t, 20, 3)
+	r.outs(clear + "$ ")
+	r.wait()
+	r.ov.Show(block(10, 0))
+	r.outs("\r\n\r\n\r\n\r\n")
+	r.sameScreens()
+}
+
+func TestUnsafeStates(t *testing.T) {
+	for _, tc := range []struct{ name, out string }{
+		{"inside a sequence", "\x1b["},
+		{"inside a character", "猫"[:1]},
+		{"saved cursor", "\x1b7"},
+		{"scroll region", "\x1b[2;3r"},
+		{"origin mode", "\x1b[?6h"},
+		{"insert mode", "\x1b[4h"},
+		{"child's synchronized update", "\x1b[?2026h"},
+		{"alternate screen", "\x1b[?1049h"},
+		{"cursor in the last column", "\x1b[1;20H"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, 20, 6)
+			r.outs(clear + "$ " + tc.out)
+			r.wait()
+			r.ov.Show(block(10, 2))
+			if r.frames != 0 {
+				t.Fatal("drew")
+			}
+		})
+	}
+}
+
+func TestTextWins(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear + "abcdef")
+	r.wait()
+	var cells []Cell
+	for x := range 9 {
+		cells = append(cells, Cell{X: x, Y: 0, Glyph: ' ', BG: 201})
+	}
+	r.ov.Show(cells)
+	for x := range 9 {
+		// Text at 0 to 5, the cursor at 6; 7 and 8 are free.
+		if want := x >= 7; r.shows(x, 0) != want {
+			t.Errorf("column %d shown %t, want %t", x, r.shows(x, 0), want)
+		}
+	}
+	if r.got.CellAt(3, 0).Content != "d" {
+		t.Fatal("text was drawn over")
+	}
+}
+
+func TestRowsWithWideCharactersAreLeftAlone(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear + "猫\r\n\r\n")
+	r.wait()
+	r.ov.Show(append(block(10, 0), block(10, 1)...))
+	if r.shows(10, 0) {
+		t.Error("drew on a row with a wide character")
+	}
+	if !r.shows(10, 1) {
+		t.Error("did not draw on a plain row")
+	}
+}
+
+func TestUnchangedWritesNothing(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear)
+	r.wait()
+	r.ov.Show(block(10, 2))
+	r.ov.Show(block(10, 2))
+	r.ov.sync()
+	if r.frames != 1 {
+		t.Fatalf("%d frames for one unchanged block", r.frames)
+	}
+}
+
+func TestMovesInOneFrame(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear)
+	r.wait()
+	r.ov.Show(block(10, 2))
+	r.ov.Show(block(11, 2))
+	if r.frames != 2 || r.shows(10, 2) || !r.shows(11, 2) || !r.shows(12, 2) {
+		t.Fatalf("after a move: %d frames", r.frames)
+	}
+}
+
+func TestResizeHidesUntilCleared(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear)
+	r.wait()
+	r.ov.Resize(20, 6)
+	r.ov.Show(block(10, 2))
+	if r.frames != 1 {
+		t.Fatal("a resize to the same size hid the block")
+	}
+	r.ov.Resize(30, 6)
+	r.ov.Show(block(11, 2))
+	if r.frames != 1 {
+		t.Fatal("drew after a resize")
+	}
+	r.outs(clear)
+	r.wait()
+	r.ov.sync()
+	if r.frames != 2 {
+		t.Fatal("did not draw after a clear")
+	}
+}
+
+func TestCloseErases(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear + "$ ")
+	r.wait()
+	r.ov.Show(block(10, 2))
+	r.ov.Close()
+	r.sameScreens()
+	r.ov.Show(block(5, 2))
+	r.ov.sync()
+	if r.frames != 2 {
+		t.Fatalf("%d frames: drew after Close", r.frames)
+	}
+}
+
+// source hands out fuzz bytes, then zeros.
+type source []byte
+
+func (s *source) next() int {
+	if len(*s) == 0 {
+		return 0
+	}
+	b := (*s)[0]
+	*s = (*s)[1:]
+	return int(b)
+}
+
+// token is a piece of what shells and programs write, picked by s.
+func token(s *source, cols, rows int) string {
+	switch s.next() % 24 {
+	case 0:
+		return "hello world"[:1+s.next()%11]
+	case 1:
+		return "\r\n"
+	case 2:
+		return fmt.Sprintf("\x1b[%dm", []int{0, 1, 7, 31, 42, 4, 9}[s.next()%7])
+	case 3:
+		return fmt.Sprintf("\x1b[%d;%dH", 1+s.next()%rows, 1+s.next()%cols)
+	case 4:
+		return clear
+	case 5:
+		return "\x1b[K"
+	case 6:
+		return "\x1b7ab\x1b[1;1Hz\x1b8"
+	case 7:
+		return "\x1b[scd\x1b[u"
+	case 8:
+		return "\x1b[2;4r"
+	case 9:
+		return "\x1b[r"
+	case 10:
+		return "\x1b[?1049hfull screen\x1b[2J\x1b[?1049l"
+	case 11:
+		return "\x1b]0;title\x07"
+	case 12:
+		return "é猫"
+	case 13:
+		return "\x1b[4hi"
+	case 14:
+		return "\x1b[4l"
+	case 15:
+		return "\x1b[?2026h"
+	case 16:
+		return "\x1b[?2026l"
+	case 17:
+		return "\t\b"
+	case 18:
+		return strings.Repeat("w", cols+5)
+	case 19:
+		return []string{"\x1b[?6h", "\x1b[?6l"}[s.next()%2]
+	case 20:
+		return "\x1bc"
+	case 21:
+		return "\x1b[J"
+	case 22:
+		return fmt.Sprintf("\x1b[%d;1H\n\n", rows)
+	default:
+		return "\x1b[2K\r$ "
+	}
+}
+
+// transparency plays a session picked by data through the overlay, cut at points data picks,
+// showing pets at moments data picks, and checks that erasing them leaves the screen as though
+// they had never been.
+func transparency(t *testing.T, data []byte) {
+	const cols, rows = 20, 6
+	r := newRig(t, cols, rows)
+	s := source(data)
+	for len(s) > 0 {
+		tok := []byte(token(&s, cols, rows))
+		for len(tok) > 0 {
+			n := 1 + s.next()%len(tok)
+			r.out(tok[:n])
+			tok = tok[n:]
+			if s.next()%3 == 0 {
+				r.wait()
+				var cells []Cell
+				for range 1 + s.next()%4 {
+					cells = append(cells, Cell{X: s.next() % cols, Y: s.next() % rows, Glyph: []rune{' ', '▀'}[s.next()%2], FG: 15, BG: 201})
+				}
+				r.ov.Show(cells)
+			}
+		}
+	}
+	r.ov.Close()
+	r.sameScreens()
+}
+
+func TestTransparency(t *testing.T) {
+	for seed := range 500 {
+		data := make([]byte, 300)
+		for i := range data {
+			data[i] = byte((seed*7919 + i*104729) ^ (seed*31+i)>>3)
+		}
+		t.Run(fmt.Sprint(seed), func(t *testing.T) { transparency(t, data) })
+	}
+}
+
+func FuzzTransparency(f *testing.F) {
+	f.Add([]byte{4, 0, 3, 0, 0, 2, 5, 6, 1, 2, 3, 4})
+	f.Add([]byte("\x04\x00\x0f\x00\x00\x00\x06\x00\x00\x00\x13\x01\x02"))
+	f.Fuzz(transparency)
+}
