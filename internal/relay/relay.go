@@ -1,0 +1,106 @@
+// Package relay runs a child on a pseudo-terminal and copies bytes, unchanged, between it and
+// the user's terminal.
+package relay
+
+import (
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
+)
+
+// drainGrace is how long output is still copied after the child exits. A background job of the
+// shell can hold the pseudo-terminal open and keep its output from ever ending.
+const drainGrace = 250 * time.Millisecond
+
+// Run starts cmd on a new pseudo-terminal the size of in, puts in into raw mode, copies bytes
+// both ways until the child exits, restores in, and returns the child's exit status.
+func Run(in, out *os.File, cmd *exec.Cmd) (int, error) {
+	master, slave, err := openPTY()
+	if err != nil {
+		return 0, err
+	}
+	defer master.Close()
+	if err := copySize(master, in); err != nil {
+		slave.Close()
+		return 0, err
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	// A session of its own with the pseudo-terminal as its controlling terminal, so job
+	// control, Ctrl-C and SIGWINCH reach the child as they would in a real terminal.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, unix.SIGWINCH)
+	defer signal.Stop(winch)
+	// Caught so the terminal is restored; the child is hung up on, as a closed terminal would.
+	hangup := make(chan os.Signal, 1)
+	signal.Notify(hangup, unix.SIGHUP, unix.SIGTERM)
+	defer signal.Stop(hangup)
+
+	saved, err := term.MakeRaw(int(in.Fd()))
+	if err != nil {
+		slave.Close()
+		return 0, err
+	}
+	defer term.Restore(int(in.Fd()), saved)
+
+	err = cmd.Start()
+	slave.Close()
+	if err != nil {
+		return 0, err
+	}
+
+	outDone := make(chan struct{})
+	go func() {
+		io.Copy(out, master)
+		close(outDone)
+	}()
+	// shortcut: this goroutine stays blocked reading in after Run returns, harmless while the
+	// process exits right after; a caller that lives on needs a read it can cancel.
+	go io.Copy(master, in)
+
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	for {
+		select {
+		case <-winch:
+			copySize(master, in)
+		case <-hangup:
+			cmd.Process.Signal(unix.SIGHUP)
+		case err := <-exited:
+			select {
+			case <-outDone:
+			case <-time.After(drainGrace):
+			}
+			var exit *exec.ExitError
+			if err != nil && !errors.As(err, &exit) {
+				return 0, err
+			}
+			return exitStatus(cmd.ProcessState), nil
+		}
+	}
+}
+
+// copySize gives the pseudo-terminal the size of tty; the kernel tells the child with SIGWINCH.
+func copySize(master, tty *os.File) error {
+	ws, err := unix.IoctlGetWinsize(int(tty.Fd()), unix.TIOCGWINSZ)
+	if err != nil {
+		return err
+	}
+	return unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, ws)
+}
+
+// exitStatus is the status a shell reports: the exit code, or 128 plus the signal that killed it.
+func exitStatus(ps *os.ProcessState) int {
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return ps.ExitCode()
+}
