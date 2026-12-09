@@ -69,6 +69,22 @@ func (s *Screen) At(x, y int) Kind {
 	return kind(s.emu.CellAt(x, y))
 }
 
+// Plain reports whether row y holds only ASCII. Where a terminal gives a wide, combining or
+// ambiguous-width character another width than the shadow, every cell to its right moves.
+// shortcut: box drawing and most emoji count against a row too, though terminals agree on
+// them; a width table can allow them if pets shun too many rows.
+func (s *Screen) Plain(y int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for x := range s.emu.Width() {
+		c := s.emu.CellAt(x, y)
+		if c == nil || c.Width != 1 || len(c.Content) != 1 || c.Content[0] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // Cursor is the cursor's column and row.
 func (s *Screen) Cursor() (x, y int) {
 	s.mu.Lock()
