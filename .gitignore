@@ -1,0 +1,4 @@
+/littlepaws
+/dist
+*.test
+*.prof
