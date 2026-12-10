@@ -35,9 +35,10 @@ type Overlay struct {
 	tailSince time.Time // when the queue's unfinished sequence began; zero when there is none
 	want      []Cell    // what the pets look like now
 	drawn     []Cell    // what is on the terminal now
+	under     []byte    // what puts the drawn pets back, taken from the shadow as they were drawn
+	repeat    []byte    // what writes the character before the cursor again, taken at the same time
 	lastFrame time.Time // when pets were last put back or drawn
 	lastIn    time.Time // when the child's output last came
-	stale     bool      // the shadow may not match the terminal until the next full clear
 	inSeq     bool      // the bytes sent so far end inside a sequence, so nothing of ours may follow yet
 	closed    bool
 	err       error // the terminal's first write error
@@ -102,10 +103,6 @@ func (o *Overlay) Write(p []byte) (int, error) {
 	case o.tailSince.IsZero() || o.track.lastGround != before:
 		o.tailSince = o.now()
 	}
-	if o.track.cleared {
-		o.track.cleared = false
-		o.stale = false
-	}
 	o.queue = append(o.queue, p...)
 	o.mu.Unlock()
 	o.kick()
@@ -113,8 +110,8 @@ func (o *Overlay) Write(p []byte) (int, error) {
 }
 
 // Resize follows a new terminal size. The terminal may have reflowed its text, so pets drawn
-// before are forgotten rather than put back, where text may now be, and the shadow is not
-// trusted again until the next full clear.
+// before are forgotten rather than put back, where other text may now be, and neither screen is
+// trusted again until it is fully cleared.
 func (o *Overlay) Resize(cols, rows int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -122,8 +119,8 @@ func (o *Overlay) Resize(cols, rows int) {
 		return
 	}
 	o.shadow.Resize(cols, rows)
-	o.drawn = nil
-	o.stale = true
+	o.drawn, o.under, o.repeat = nil, o.under[:0], o.repeat[:0]
+	o.track.lost = [2]bool{true, true}
 }
 
 // Show sets what the pets look like now. They are drawn when the rules allow.
@@ -259,7 +256,7 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 	switch {
 	case !cut:
 		// The child's bytes end inside a sequence, where nothing of ours may follow them.
-		b = appendCells(b, o.drawn, nil)
+		b = o.appendPetsLocked(b, true, q[:n], nil)
 		o.parts = append(o.parts, part{end: len(b)})
 		b = append(b, q[:n]...)
 		o.parts = append(o.parts, part{child: true, end: len(b)})
@@ -267,24 +264,77 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 		// The child's bytes finish a sequence sent before; pets were off, so none go back.
 		b = o.appendChildLocked(b, q[:n], qs)
 		b = append(b, "\x1b[?2026h"...)
-		b = appendCells(b, nil, cells)
+		b = o.appendPetsLocked(b, false, nil, cells)
 		b = o.appendSyncEndLocked(b)
 	case n > 0:
 		b = append(b, "\x1b[?2026h"...)
-		b = appendCells(b, o.drawn, nil)
+		b = o.appendPetsLocked(b, true, q[:n], nil)
 		o.parts = append(o.parts, part{end: len(b)})
 		b = o.appendChildLocked(b, q[:n], qs)
-		b = appendCells(b, nil, cells)
+		b = o.appendPetsLocked(b, false, nil, cells)
 		b = o.appendSyncEndLocked(b)
 	default:
 		b = append(b, "\x1b[?2026h"...)
-		b = appendCells(b, o.drawn, cells)
+		b = o.appendPetsLocked(b, true, nil, cells)
 		b = o.appendSyncEndLocked(b)
 	}
 	o.drawn = cells
 	o.lastFrame = now
 	o.consumeLocked(n)
 	return b, o.tailWaitLocked(now), o.closed
+}
+
+// appendPetsLocked appends, between one cursor save and restore, the drawn pets put back if back
+// is set, then cells drawn, keeping what puts them back. Any change is a full put-back and a full
+// draw: a wide character put back beside a pet cell that stays would erase it. child is what the
+// frame sends next. It appends nothing when there is nothing to do.
+func (o *Overlay) appendPetsLocked(b []byte, back bool, child []byte, cells []Cell) []byte {
+	start := len(b)
+	b = append(b, "\x1b7"...)
+	if back {
+		b = append(b, o.under...)
+		// A repeat (CSI b) repeats the last character printed, which is now ours, so the child's
+		// is written again: before a repeat, and before output that may bring one.
+		if len(child) > 0 && mayRepeat(child) || len(child) == 0 && len(cells) == 0 {
+			b = append(b, o.repeat...)
+		}
+		o.under, o.repeat = o.under[:0], o.repeat[:0]
+	}
+	if len(cells) > 0 {
+		for _, c := range cells {
+			o.under = o.shadow.AppendRestore(o.under, c.X, c.Y)
+		}
+		if cx, cy := o.shadow.Cursor(); cx > 0 && o.shadow.At(cx-1, cy) == screen.Text {
+			o.repeat = o.shadow.AppendRestore(o.repeat, cx-1, cy)
+		}
+		b = appendCells(b, cells)
+	}
+	if len(b) == start+2 {
+		return b[:start]
+	}
+	return append(b, "\x1b[m\x1b8"...)
+}
+
+// mayRepeat reports whether b starts with a repeat of the last character, CSI digits b, or may
+// once more of it comes.
+func mayRepeat(b []byte) bool {
+	for i, c := range b {
+		switch {
+		case i == 0:
+			if c != 0x1b {
+				return false
+			}
+		case i == 1:
+			if c != '[' {
+				return false
+			}
+		case c == 'b':
+			return true
+		case c < '0' || c > '9':
+			return false
+		}
+	}
+	return true
 }
 
 // appendChildLocked appends the child's bytes, which start at position qs of its output, and
@@ -335,21 +385,17 @@ func (o *Overlay) tailWaitLocked(now time.Time) time.Duration {
 	return max(o.tailSince.Add(interval).Sub(now), time.Nanosecond)
 }
 
-// allowedLocked is the part of the pets that may be drawn after the bytes sent so far. It reads
-// the shadow, which has also seen any unfinished sequence held back, and such a tail changes
-// nothing in its grid.
+// allowedLocked is the part of the pets that may be drawn after the bytes sent so far: cells the
+// shadow is sure of, while no state of rule 6 holds. It reads the shadow, which has also seen any
+// unfinished sequence held back, and such a tail changes nothing in its grid.
 // shortcut: a control character inside a held sequence, such as a line feed, does move the
 // shadow's cursor early; output that does that is malformed and rare.
 func (o *Overlay) allowedLocked() []Cell {
-	t := o.track
 	// Checked before the shadow is read, which makes it catch up.
-	if len(o.want) == 0 || o.stale || t.savedCursor || t.origin || t.insert {
+	if len(o.want) == 0 || o.track.unsafe() {
 		return nil
 	}
 	cols, rows := o.shadow.Size()
-	if t.regionSet(rows) || o.shadow.AltScreen() {
-		return nil
-	}
 	// A cursor at the right edge may be waiting to wrap, which a restore can lose. After a wide
 	// character there, cvt reports it one column short of the last.
 	cx, cy := o.shadow.Cursor()
@@ -357,21 +403,12 @@ func (o *Overlay) allowedLocked() []Cell {
 		return nil
 	}
 	var cells []Cell
-	plain := map[int]bool{}
 	for _, c := range o.want {
 		// The last column is left alone: a character there leaves the cursor waiting to wrap.
 		if c.X < 0 || c.Y < 0 || c.X >= cols-1 || c.Y >= rows || (c.X == cx && c.Y == cy) {
 			continue
 		}
-		if o.shadow.At(c.X, c.Y) != screen.Blank {
-			continue
-		}
-		p, ok := plain[c.Y]
-		if !ok {
-			p = o.shadow.Plain(c.Y)
-			plain[c.Y] = p
-		}
-		if p {
+		if o.shadow.At(c.X, c.Y) != screen.Unsure {
 			cells = append(cells, c)
 		}
 	}

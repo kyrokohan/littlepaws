@@ -35,42 +35,80 @@ func TestTrackerGround(t *testing.T) {
 }
 
 func TestTrackerStates(t *testing.T) {
-	type state struct {
-		saved, origin, insert, sync, region, cleared bool
+	// state is the tracker's view, written as the flags that hold: alt, saved, savedAlt, lost,
+	// lostAlt, origin, insert, g0, shift, link, old47, sync.
+	state := func(tr *tracker) string {
+		var f []string
+		for _, s := range []struct {
+			name string
+			on   bool
+		}{
+			{"alt", tr.alt}, {"saved", tr.saved[0]}, {"savedAlt", tr.saved[1]}, {"lost", tr.lost[0]},
+			{"lostAlt", tr.lost[1]}, {"origin", tr.origin}, {"insert", tr.insert}, {"g0", tr.g0},
+			{"shift", tr.shift}, {"link", tr.link}, {"old47", tr.old47}, {"sync", tr.sync},
+		} {
+			if s.on {
+				f = append(f, s.name)
+			}
+		}
+		return strings.Join(f, " ")
 	}
 	for _, tc := range []struct {
-		name string
-		out  string
-		want state
+		name, out, want string
 	}{
-		{"DECSC", "\x1b7", state{saved: true}},
-		{"DECSC then DECRC", "\x1b7x\x1b8", state{}},
-		{"SCOSC", "\x1b[s", state{saved: true}},
-		{"SCOSC then SCORC", "\x1b[s\x1b[u", state{}},
-		{"kitty keyboard push is no restore", "\x1b[s\x1b[>1u", state{saved: true}},
-		{"margins are no save", "\x1b[2;10s", state{}},
-		{"scroll region", "\x1b[2;5r", state{region: true}},
-		{"scroll region reset", "\x1b[2;5r\x1b[r", state{}},
-		{"full-screen region", "\x1b[1;24r", state{}},
-		{"origin mode", "\x1b[?6h", state{origin: true}},
-		{"origin mode in a list", "\x1b[?25;6h", state{origin: true}},
-		{"origin mode off", "\x1b[?6h\x1b[?6l", state{}},
-		{"insert mode", "\x1b[4h", state{insert: true}},
-		{"synchronized update", "\x1b[?2026h", state{sync: true}},
-		{"synchronized update ended", "\x1b[?2026h\x1b[?2026l", state{}},
-		{"clear", "\x1b[H\x1b[2J", state{cleared: true}},
-		{"erase below is no clear", "\x1b[J", state{}},
-		{"scrollback erase is no clear", "\x1b[3J", state{}},
-		{"reset", "\x1b7\x1b[4h\x1b[2;5r\x1b[?2026h\x1bc", state{cleared: true}},
-		{"soft reset", "\x1b7\x1b[4h\x1b[?6h\x1b[2;5r\x1b[!p", state{}},
-		{"charset designation is no DECSC", "\x1b(0", state{}},
+		{"DECSC", "\x1b7", "saved"},
+		{"DECSC then DECRC", "\x1b7x\x1b8", ""},
+		{"SCOSC", "\x1b[s", "saved"},
+		{"SCOSC then SCORC", "\x1b[s\x1b[u", ""},
+		{"kitty keyboard push is no restore", "\x1b[s\x1b[>1u", "saved"},
+		{"margins are no save", "\x1b[2;10s", ""},
+		{"?1048", "\x1b[?1048h", "saved"},
+		{"?1048 restored", "\x1b[?1048h\x1b[?1048l", ""},
+		{"scroll region draws", "\x1b[2;5r", ""},
+		{"alternate screen", "\x1b[?1049h", "alt saved"},
+		{"saves are per screen", "\x1b[?1049h\x1b7", "alt saved savedAlt"},
+		{"alternate screen left", "\x1b[?1049h\x1b7\x1b[?1049l", "savedAlt"},
+		{"?1047 saves nothing", "\x1b[?1047h", "alt"},
+		{"?1047 left", "\x1b[?1047h\x1b[?1047l", ""},
+		{"origin mode", "\x1b[?6h", "origin"},
+		{"origin mode in a list", "\x1b[?25;6h", "origin"},
+		{"origin mode off", "\x1b[?6h\x1b[?6l", ""},
+		{"insert mode loses the screen", "\x1b[4h", "lost insert"},
+		{"insert mode off, then a clear", "\x1b[4h\x1b[4l\x1b[2J", ""},
+		{"insert mode off when it was off", "\x1b[4l", ""},
+		{"line drawing", "\x1b(0", "g0"},
+		{"line drawing ended", "\x1b(0q\x1b(B", ""},
+		{"UK set loses the screen", "\x1b(A", "lost g0"},
+		{"G1 is not followed", "\x1b)0", ""},
+		{"shift out", "\x0e", "lost shift"},
+		{"shift in, then a clear", "\x0eq\x0f\x1b[2J", ""},
+		{"shift in while shifted, after a clear", "\x0e\x1b[2Jq\x0f", "lost"},
+		{"shift in alone", "\x0f", ""},
+		{"link", "\x1b]8;;http://x\x07", "link"},
+		{"link with parameters, ended by ST", "\x1b]8;id=1;http://x\x1b\\", "link"},
+		{"link closed", "\x1b]8;;http://x\x07a\x1b]8;;\x07", ""},
+		{"link whose URI holds a semicolon", "\x1b]8;;http://x/?a=1;b=2\x07", "link"},
+		{"OSC 80 is no link", "\x1b]80;;x\x07", ""},
+		{"a title is no link", "\x1b]0;a;b;c\x07", ""},
+		{"next line loses the screen", "\x1bE", "lost"},
+		{"?47", "\x1b[?47h", "lost lostAlt old47"},
+		{"?47 off", "\x1b[?47h\x1b[?47l", "lost lostAlt"},
+		{"entering the alternate screen trusts it", "\x1b[?47h\x1b[?47l\x1b[?1049h", "alt saved lost"},
+		{"lost is per screen", "\x1b[?1049h\x1bE\x1b[?1049l", "lostAlt"},
+		{"clear", "\x1bE\x1b[H\x1b[2J", ""},
+		{"erase below is no clear", "\x1bE\x1b[J", "lost"},
+		{"scrollback erase is no clear", "\x1bE\x1b[3J", "lost"},
+		{"synchronized update", "\x1b[?2026h", "sync"},
+		{"synchronized update ended", "\x1b[?2026h\x1b[?2026l", ""},
+		{"reset", "\x1b[?1049h\x1b7\x1b[4h\x1b(0\x0e\x1b]8;;u\x07\x1b[?47h\x1b[?2026h\x1bc", ""},
+		{"soft reset", "\x1b7\x1b[4h\x1b[?6h\x1b(0\x1b[!p", "lost"},
+		{"charset designation is no DECSC", "\x1b(B", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := newTracker()
 			tr.feed([]byte(tc.out))
-			got := state{tr.savedCursor, tr.origin, tr.insert, tr.sync, tr.regionSet(24), tr.cleared}
-			if got != tc.want {
-				t.Fatalf("got %+v, want %+v", got, tc.want)
+			if got := state(tr); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
 	}

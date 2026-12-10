@@ -4,6 +4,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -14,7 +15,7 @@ import (
 
 // seesText are the packages that can see what the terminal shows. docs/DESIGN.md promises they
 // cannot write it anywhere, so they import neither os nor log. Add a package here when it lands.
-var seesText = []string{"screen"}
+var seesText = []string{"screen", "overlay"}
 
 // imports lists each non-test Go file of the module with the paths it imports.
 func imports(t *testing.T) map[string][]string {
@@ -77,6 +78,23 @@ func TestWhatSeesTextCannotWriteIt(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s: no Go files found", dir)
+		}
+	}
+}
+
+// Only the overlay turns what the screen shows into bytes to write, to put back what a pet
+// covers, as docs/DESIGN.md says.
+func TestOnlyTheOverlayPutsBack(t *testing.T) {
+	for file := range imports(t) {
+		if dir := filepath.Dir(file); dir == filepath.Join("internal", "overlay") || dir == filepath.Join("internal", "screen") {
+			continue
+		}
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "AppendRestore") {
+			t.Errorf("%s names AppendRestore", file)
 		}
 	}
 }

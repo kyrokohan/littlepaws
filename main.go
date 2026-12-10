@@ -73,21 +73,22 @@ func exit(status int, err error) int {
 	return status
 }
 
-// testBlock keeps a two-cell magenta block at the right end of the topmost row free there,
-// placed again ten times a second: the spike's stand-in for a pet. Unmoved, it writes nothing.
+// testBlock bounces a two-cell magenta block across the whole screen, one cell every 50 ms: the
+// spike's stand-in for a pet. The overlay leaves out the cells it may not cover.
 func testBlock(ov *overlay.Overlay, shadow *screen.Screen) {
-	for range time.Tick(100 * time.Millisecond) {
-		var cells []overlay.Cell
+	x, y, dx, dy := 0, 0, 1, 1
+	for range time.Tick(50 * time.Millisecond) {
 		cols, rows := shadow.Size()
-		// The last column stays free, so the block takes the two before it.
-		x := cols - 3
-		for y := range rows {
-			if shadow.At(x, y) == screen.Blank && shadow.At(x+1, y) == screen.Blank && shadow.Plain(y) {
-				cells = []overlay.Cell{{X: x, Y: y, Glyph: ' ', BG: 201}, {X: x + 1, Y: y, Glyph: ' ', BG: 201}}
-				break
-			}
+		// The last column stays free, so the block's left cell goes no further than cols-3.
+		right := max(cols-3, 0)
+		if x+dx < 0 || x+dx > right {
+			dx = -dx
 		}
-		ov.Show(cells)
+		if y+dy < 0 || y+dy > rows-1 {
+			dy = -dy
+		}
+		x, y = min(max(x+dx, 0), right), min(max(y+dy, 0), max(rows-1, 0))
+		ov.Show([]overlay.Cell{{X: x, Y: y, Glyph: ' ', BG: 201}, {X: x + 1, Y: y, Glyph: ' ', BG: 201}})
 	}
 }
 

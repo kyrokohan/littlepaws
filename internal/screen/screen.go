@@ -6,7 +6,10 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"strconv"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -21,6 +24,9 @@ const (
 	Blank Kind = iota
 	// Text shows something: a character, or a space with a background or a line.
 	Text
+	// Unsure may not be where the terminal has it: a character whose width terminals dispute,
+	// or anything right of one on its row.
+	Unsure
 )
 
 // Screen is the shadow screen. It is safe for use by several goroutines.
@@ -51,7 +57,42 @@ func New(cols, rows int) *Screen {
 	emu.RegisterCsiHandler('r', s.region)
 	emu.RegisterCsiHandler('s', s.sideMargins)
 	emu.RegisterEscHandler('c', s.reset)
+	restoreOnCSIu(emu)
+	noWrapLeftOnAltExit(emu)
 	return s
+}
+
+// noWrapLeftOnAltExit clears a wrap waiting on the alternate screen as ?1049l or ?1047l leaves it.
+// cvt keeps that flag for the emulator, not per screen, and restores no cursor on leaving
+// (csi_mode.go:88-95), so the main screen's next character would wrap where a terminal's does not.
+// shortcut: a carriage return on the alternate screen, which is cleared and homed on the next
+// entry, clears it; delete when cvt keeps the flag per screen (#28).
+func noWrapLeftOnAltExit(emu *cvt.Emulator) {
+	emu.RegisterCsiHandler(ansi.Command('?', 0, 'l'), func(p ansi.Params) bool {
+		if emu.IsAltScreen() {
+			p.ForEach(0, func(_, mode int, _ bool) {
+				if mode == 1049 || mode == 1047 {
+					emu.Write([]byte("\r"))
+				}
+			})
+		}
+		return false
+	})
+}
+
+// restoreOnCSIu teaches emu CSI u, which restores the cursor CSI s saved. cvt keeps one slot for
+// ESC 7 and CSI s (handlers.go:357-367, 919-922) but has no CSI u.
+// shortcut: writes to the emulator from inside its own handler, which x/ansi v0.12.0 allows (it
+// sets its state after the handler returns); delete when cvt has CSI u.
+func restoreOnCSIu(emu *cvt.Emulator) {
+	emu.RegisterCsiHandler('u', func(p ansi.Params) bool {
+		// With parameters, or a prefix that the handler does not see, it is something else.
+		if len(p) != 0 {
+			return false
+		}
+		emu.Write([]byte("\x1b8"))
+		return true
+	})
 }
 
 // Write takes the child's output for the shadow, which plays it on when next read, or once
@@ -102,24 +143,47 @@ func (s *Screen) At(x, y int) Kind {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncLocked()
+	// A mark up to two cells right of x makes x unsure too.
+	if s.firstUnsureLocked(y, x+3) <= x {
+		return Unsure
+	}
 	return kind(s.emu.CellAt(x, y))
 }
 
-// Plain reports whether row y holds only ASCII. Where a terminal gives a wide, combining or
-// ambiguous-width character another width than the shadow, every cell to its right moves.
-// shortcut: box drawing and most emoji count against a row too, though terminals agree on
-// them; a width table can allow them if pets shun too many rows.
-func (s *Screen) Plain(y int) bool {
+// AppendRestore appends to dst what writes the cell at column x of row y back as the shadow
+// holds it: a move, its whole style from a reset, its link and its character. A blank is erased
+// rather than typed, and a wide character is written whole from either half. It is for the
+// overlay alone, which puts back what a pet covers; deps_test.go holds that.
+func (s *Screen) AppendRestore(dst []byte, x, y int) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncLocked()
-	for x := range s.emu.Width() {
-		c := s.emu.CellAt(x, y)
-		if c == nil || c.Width != 1 || len(c.Content) != 1 || c.Content[0] >= 0x80 {
-			return false
-		}
+	c := s.emu.CellAt(x, y)
+	if c == nil {
+		return dst
 	}
-	return true
+	if l := s.emu.CellAt(x-1, y); c.Width == 0 && l != nil && l.Width == 2 {
+		x, c = x-1, l
+	}
+	dst = append(dst, "\x1b["...)
+	dst = strconv.AppendInt(dst, int64(y+1), 10)
+	dst = append(dst, ';')
+	dst = strconv.AppendInt(dst, int64(x+1), 10)
+	dst = append(dst, "H\x1b[m"...)
+	if kind(c) == Blank && c.Link.IsZero() {
+		// Erase-character: the default background, with no space typed and no cursor move.
+		return append(dst, "\x1b[X"...)
+	}
+	if !c.Style.IsZero() {
+		dst = append(dst, c.Style.String()...)
+	}
+	if c.Link.IsZero() {
+		return append(dst, c.Content...)
+	}
+	// ESC 8 does not restore a link in terminals, so the link closes here.
+	dst = append(dst, ansi.SetHyperlink(c.Link.URL, c.Link.Params)...)
+	dst = append(dst, c.Content...)
+	return append(dst, ansi.ResetHyperlink()...)
 }
 
 // Cursor is the cursor's column and row.
@@ -131,21 +195,13 @@ func (s *Screen) Cursor() (x, y int) {
 	return p.X, p.Y
 }
 
-// AltScreen reports whether the alternate screen is on, as in vim, less and htop.
-func (s *Screen) AltScreen() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.syncLocked()
-	return s.emu.IsAltScreen()
-}
-
 // Close stops the shadow.
 func (s *Screen) Close() error {
 	return s.emu.Close()
 }
 
-// WriteMask writes what the shadow sees, one line per row: '.' blank, '#' text, '@' the
-// cursor. It never writes the characters themselves.
+// WriteMask writes what the shadow sees, one line per row: '.' blank, '#' text, '?' unsure,
+// '@' the cursor. It never writes the characters themselves.
 func (s *Screen) WriteMask(w io.Writer) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -155,10 +211,13 @@ func (s *Screen) WriteMask(w io.Writer) error {
 	b := bufio.NewWriter(w)
 	fmt.Fprintf(b, "%dx%d cursor %d,%d alt=%t\n", cols, rows, cur.X, cur.Y, s.emu.IsAltScreen())
 	for y := range rows {
+		unsure := s.firstUnsureLocked(y, cols)
 		for x := range cols {
 			switch {
 			case x == cur.X && y == cur.Y:
 				b.WriteByte('@')
+			case x >= unsure:
+				b.WriteByte('?')
 			case kind(s.emu.CellAt(x, y)) == Text:
 				b.WriteByte('#')
 			default:
@@ -182,4 +241,50 @@ func kind(c *uv.Cell) Kind {
 		return Blank
 	}
 	return Text
+}
+
+// firstUnsureLocked is the first column of row y, before limit, that terminals may not have
+// where the shadow has it, or limit. Every cell right of a disputed one may be shifted.
+func (s *Screen) firstUnsureLocked(y, limit int) int {
+	cols := s.emu.Width()
+	afterWide := false
+	for x := range min(limit, cols) {
+		c := s.emu.CellAt(x, y)
+		if c == nil {
+			return limit
+		}
+		// A wide character ending in the last column would leave a wrap waiting when put back.
+		if !sure(c, afterWide) || c.Width == 2 && x == cols-2 {
+			// A lone mark is one the shadow's batches split from its base, which a terminal
+			// joined to the cell before; with a wide base, two before.
+			if r, _ := utf8.DecodeRuneInString(c.Content); unicode.IsMark(r) {
+				return max(x-2, 0)
+			}
+			return x
+		}
+		afterWide = c.Width == 2
+	}
+	return limit
+}
+
+// sure reports whether terminals agree with the shadow on the width of c: one code point that is
+// narrow in the basic plane, or long-standing wide CJK. afterWide is whether the cell before c
+// is a sure wide character, whose right half c may be.
+func sure(c *uv.Cell, afterWide bool) bool {
+	if c.Width == 0 {
+		return c.Content == "" && afterWide
+	}
+	r, n := utf8.DecodeRuneInString(c.Content)
+	// RuneError is also U+FFFD itself, which stands in for bytes a terminal may show otherwise.
+	if n != len(c.Content) || r == utf8.RuneError {
+		return false
+	}
+	switch c.Width {
+	case 1:
+		return r < 0x10000 && (unicode.IsGraphic(r) || unicode.Is(unicode.Co, r)) && !unicode.IsMark(r)
+	case 2:
+		return r >= 0x3041 && r <= 0x30FF || r >= 0x3400 && r <= 0x4DBF || r >= 0x4E00 && r <= 0x9FFF ||
+			r >= 0xAC00 && r <= 0xD7A3 || r >= 0xFF01 && r <= 0xFF60
+	}
+	return false
 }
