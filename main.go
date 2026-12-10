@@ -26,6 +26,7 @@ func main() { os.Exit(run()) }
 // run starts the user's shell through the relay and returns the exit status to leave with.
 func run() int {
 	debugGrid := flag.String("debug-grid", "", "on SIGUSR1, write what the shadow screen sees (no characters) to `file`")
+	bare := flag.Bool("bare", false, "relay only, with no shadow screen and no pets: the baseline for timing")
 	flag.Parse()
 
 	if os.Getenv(envPID) != "" {
@@ -41,22 +42,30 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "littlepaws:", err)
 		return 1
 	}
-	shadow := screen.New(cols, rows)
-	defer shadow.Close()
-	if *debugGrid != "" {
-		go dumpOnSignal(shadow, *debugGrid)
-	}
-
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
 	}
 	cmd := exec.Command(shell)
 	cmd.Env = append(os.Environ(), envPID+"="+strconv.Itoa(os.Getpid()))
+	if *bare {
+		return exit(relay.Run(os.Stdin, os.Stdout, cmd, nil))
+	}
+
+	shadow := screen.New(cols, rows)
+	defer shadow.Close()
+	if *debugGrid != "" {
+		go dumpOnSignal(shadow, *debugGrid)
+	}
 	ov := overlay.New(os.Stdout, shadow)
 	go testBlock(ov, shadow)
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize)
 	ov.Close()
+	return exit(status, err)
+}
+
+// exit turns the relay's result into the status littlepaws leaves with.
+func exit(status int, err error) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "littlepaws:", err)
 		return 1

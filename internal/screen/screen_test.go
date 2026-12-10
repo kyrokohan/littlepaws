@@ -2,6 +2,8 @@ package screen
 
 import (
 	"bytes"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +70,7 @@ func TestQueriesDoNotBlock(t *testing.T) {
 	go func() {
 		for range 1000 {
 			s.Write([]byte("\x1b[c\x1b[?1049$p"))
+			s.Sync()
 		}
 		close(done)
 	}()
@@ -83,6 +86,7 @@ func TestNoScrollback(t *testing.T) {
 	s := New(10, 2)
 	defer s.Close()
 	s.Write([]byte("one\r\ntwo\r\nthree\r\nfour\r\n"))
+	s.Sync()
 	if n := s.emu.ScrollbackLen(); n != 0 {
 		t.Fatalf("%d lines kept in scrollback", n)
 	}
@@ -97,13 +101,42 @@ func TestResize(t *testing.T) {
 	}
 }
 
+// BenchmarkWrite feeds streams in 1 KB chunks, as the relay reads them, and reads the shadow
+// once at the end.
 func BenchmarkWrite(b *testing.B) {
-	line := []byte("drwxr-xr-x  12 user  staff   384 Dec  9 11:06 \x1b[1;34mlittlepaws\x1b[0m and some more text\r\n")
-	chunk := bytes.Repeat(line, 32<<10/len(line))
-	s := New(120, 40)
-	defer s.Close()
-	b.SetBytes(int64(len(chunk)))
-	for b.Loop() {
-		s.Write(chunk)
+	var seq []byte
+	for i := 1; i <= 200000; i++ {
+		seq = strconv.AppendInt(seq, int64(i), 10)
+		seq = append(seq, '\r', '\n')
+	}
+	var repaint strings.Builder
+	for f := range 400 {
+		for y := range 40 {
+			fmt.Fprintf(&repaint, "\x1b[%d;1H%3d frame %d some text that fills a line of a full-screen app\x1b[K", y+1, y, f)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		data []byte
+	}{
+		{"seq", seq},
+		{"colour", []byte(strings.Repeat("drwxr-xr-x  5 user staff  160 Dec  9 \x1b[1;34mdir\x1b[0m\r\n", 20000))},
+		{"repaint", []byte(repaint.String())},
+	} {
+		for _, size := range [][2]int{{120, 40}, {300, 90}} {
+			b.Run(fmt.Sprintf("%s/%dx%d", c.name, size[0], size[1]), func(b *testing.B) {
+				s := New(size[0], size[1])
+				defer s.Close()
+				b.SetBytes(int64(len(c.data)))
+				for b.Loop() {
+					for d := c.data; len(d) > 0; {
+						n := min(len(d), 1<<10)
+						s.Write(d[:n])
+						d = d[n:]
+					}
+					s.Cursor()
+				}
+			})
+		}
 	}
 }

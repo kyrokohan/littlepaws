@@ -34,8 +34,9 @@ func newTracker() *tracker {
 func (t *tracker) feed(b []byte) {
 	for i, c := range b {
 		ground := t.p.State() == parser.GroundState
-		// Printable ASCII on the ground changes nothing tracked here, and is most of the output.
-		if ground && c >= 0x20 && c < 0x7f {
+		// ASCII on the ground other than ESC changes nothing tracked here, and is most of the
+		// output: control characters there never leave the ground.
+		if ground && c < 0x7f && c != 0x1b {
 			continue
 		}
 		if ground {

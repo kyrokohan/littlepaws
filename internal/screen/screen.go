@@ -10,6 +10,7 @@ import (
 
 	"charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Kind is what a cell shows, which is all the pet ever learns of it.
@@ -26,33 +27,67 @@ const (
 type Screen struct {
 	mu  sync.Mutex
 	emu *cvt.Emulator
+
+	pending    []byte       // output not yet played onto cvt
+	maxPending int          // how much may wait before Write catches up
+	p          *ansi.Parser // follows cvt's parser, to know where its sequences end
+	margins    [2]bool      // per screen: a scroll region or side margins may be set
+	scratch    []byte
+	fed        int // bytes written to cvt, for tests
 }
 
 // New returns a blank shadow screen of the given size.
 func New(cols, rows int) *Screen {
 	emu := cvt.NewEmulator(cols, rows)
-	// cvt has no size for none; Write clears it, so nothing that scrolls off is kept.
+	// cvt has no size for none; catching up clears it, so nothing that scrolls off is kept.
 	emu.SetScrollbackSize(1)
 	// The emulator answers queries such as device attributes into a pipe, and blocks until they
 	// are read. The real terminal answers the child, so these are thrown away.
 	go io.Copy(io.Discard, emu)
-	return &Screen{emu: emu}
+	s := &Screen{emu: emu, maxPending: maxPending, p: ansi.NewParser()}
+	// String payloads, such as window titles, are never read.
+	s.p.SetDataSize(1)
+	// Registered after cvt's own, these run first and let cvt's run after them.
+	emu.RegisterCsiHandler('r', s.region)
+	emu.RegisterCsiHandler('s', s.sideMargins)
+	emu.RegisterEscHandler('c', s.reset)
+	return s
 }
 
-// Write plays the child's output onto the shadow. It never fails.
+// Write takes the child's output for the shadow, which plays it on when next read, or once
+// enough waits. It never fails.
 func (s *Screen) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.emu.Write(p)
-	s.emu.ClearScrollback()
+	s.pending = append(s.pending, p...)
+	if len(s.pending) >= s.maxPending {
+		s.syncLocked()
+	}
 	return len(p), nil
+}
+
+// Sync plays all the output taken so far onto the shadow.
+func (s *Screen) Sync() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncLocked()
+}
+
+// Pending is how many bytes of output wait to be played onto the shadow.
+func (s *Screen) Pending() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.pending)
 }
 
 // Resize sets the shadow's size.
 func (s *Screen) Resize(cols, rows int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.syncLocked()
 	s.emu.Resize(cols, rows)
+	// cvt gives both screens whole margins on a resize.
+	s.margins = [2]bool{}
 }
 
 // Size is the shadow's size.
@@ -66,6 +101,7 @@ func (s *Screen) Size() (cols, rows int) {
 func (s *Screen) At(x, y int) Kind {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.syncLocked()
 	return kind(s.emu.CellAt(x, y))
 }
 
@@ -76,6 +112,7 @@ func (s *Screen) At(x, y int) Kind {
 func (s *Screen) Plain(y int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.syncLocked()
 	for x := range s.emu.Width() {
 		c := s.emu.CellAt(x, y)
 		if c == nil || c.Width != 1 || len(c.Content) != 1 || c.Content[0] >= 0x80 {
@@ -89,6 +126,7 @@ func (s *Screen) Plain(y int) bool {
 func (s *Screen) Cursor() (x, y int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.syncLocked()
 	p := s.emu.CursorPosition()
 	return p.X, p.Y
 }
@@ -97,6 +135,7 @@ func (s *Screen) Cursor() (x, y int) {
 func (s *Screen) AltScreen() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.syncLocked()
 	return s.emu.IsAltScreen()
 }
 
@@ -110,6 +149,7 @@ func (s *Screen) Close() error {
 func (s *Screen) WriteMask(w io.Writer) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.syncLocked()
 	cols, rows := s.emu.Width(), s.emu.Height()
 	cur := s.emu.CursorPosition()
 	b := bufio.NewWriter(w)
