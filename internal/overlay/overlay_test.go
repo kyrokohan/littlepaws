@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -206,10 +207,16 @@ func TestPacing(t *testing.T) {
 	if r.frames != 2 {
 		t.Fatalf("%d frames inside one interval", r.frames-1)
 	}
+	if n := r.ov.shadow.Pending(); n != 50 {
+		t.Fatalf("the shadow was read between frames: %d bytes wait for it, want 50", n)
+	}
 	r.wait()
 	r.step()
 	if r.frames != 3 || !bytes.Contains(r.last, []byte(strings.Repeat("b", 50))) {
 		t.Fatalf("the waiting output did not go as one frame: %d frames", r.frames)
+	}
+	if n := r.ov.shadow.Pending(); n != 0 {
+		t.Fatalf("%d bytes wait for the shadow after a frame", n)
 	}
 	writes := r.writes
 	r.wait()
@@ -218,6 +225,31 @@ func TestPacing(t *testing.T) {
 	r.step()
 	if r.writes != writes {
 		t.Fatal("wrote with nothing to change")
+	}
+	r.close()
+}
+
+func TestQuietCatchUp(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs("abc")
+	if _, next, _ := r.ov.step(); next != interval {
+		t.Fatalf("the writer sleeps %v with output waiting for the shadow, want %v", next, interval)
+	}
+	if n := r.ov.shadow.Pending(); n != 3 {
+		t.Fatalf("%d bytes wait for the shadow, want 3", n)
+	}
+	r.now = r.now.Add(interval / 2)
+	r.outs("d")
+	if _, next, _ := r.ov.step(); next != interval {
+		t.Fatalf("new output did not restart the wait: %v", next)
+	}
+	r.wait()
+	r.step()
+	if n := r.ov.shadow.Pending(); n != 0 {
+		t.Fatalf("%d bytes still wait for the shadow after a quiet interval", n)
+	}
+	if _, next, _ := r.ov.step(); next != 0 {
+		t.Fatalf("the writer wakes in %v with nothing to do", next)
 	}
 	r.close()
 }
@@ -443,7 +475,7 @@ func (s *source) next() int {
 
 // token is a piece of what shells and programs write, picked by s.
 func token(s *source, cols, rows int) string {
-	switch s.next() % 24 {
+	switch s.next() % 25 {
 	case 0:
 		return "hello world"[:1+s.next()%11]
 	case 1:
@@ -490,6 +522,13 @@ func token(s *source, cols, rows int) string {
 		return "\x1b[J"
 	case 22:
 		return fmt.Sprintf("\x1b[%d;1H\n\n", rows)
+	case 23:
+		// A flood long enough for the shadow to skip what scrolls off.
+		var b strings.Builder
+		for i := range 3 * rows {
+			fmt.Fprintf(&b, "\x1b[3%dmline %d\x1b[0m\r\n", i%8, i)
+		}
+		return b.String()
 	default:
 		return "\x1b[2K\r$ "
 	}
@@ -546,20 +585,34 @@ func FuzzTransparency(f *testing.F) {
 // BenchmarkPump times the output path in 1 KB chunks, as reads arrive, with a block on screen:
 // the pump on this goroutine, the writer on its own, the terminal a sink.
 func BenchmarkPump(b *testing.B) {
-	shadow := screen.New(120, 40)
-	defer shadow.Close()
-	o := newOverlay(io.Discard, shadow, time.Now)
-	go o.run(nil)
-	o.Write([]byte(clear))
-	o.Show(block(100, 0))
-	chunk := []byte(strings.Repeat("drwxr-xr-x  5 user staff  160 \x1b[1;34mdir\x1b[0m\r\n", 2000))
-	b.SetBytes(int64(len(chunk)))
-	for b.Loop() {
-		for c := chunk; len(c) > 0; {
-			n := min(len(c), 1<<10)
-			o.Write(c[:n])
-			c = c[n:]
-		}
+	var seq []byte
+	for i := 1; len(seq) < 2<<20; i++ {
+		seq = strconv.AppendInt(seq, int64(i), 10)
+		seq = append(seq, '\r', '\n')
 	}
-	o.Close()
+	for _, c := range []struct {
+		name  string
+		chunk []byte
+	}{
+		{"ls", []byte(strings.Repeat("drwxr-xr-x  5 user staff  160 \x1b[1;34mdir\x1b[0m\r\n", 40000))},
+		{"seq", seq},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			shadow := screen.New(120, 40)
+			defer shadow.Close()
+			o := newOverlay(io.Discard, shadow, time.Now)
+			go o.run(nil)
+			o.Write([]byte(clear))
+			o.Show(block(100, 0))
+			b.SetBytes(int64(len(c.chunk)))
+			for b.Loop() {
+				for d := c.chunk; len(d) > 0; {
+					n := min(len(d), 1<<10)
+					o.Write(d[:n])
+					d = d[n:]
+				}
+			}
+			o.Close()
+		})
+	}
 }

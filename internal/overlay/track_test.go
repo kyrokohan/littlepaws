@@ -2,6 +2,7 @@ package overlay
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -76,11 +77,25 @@ func TestTrackerStates(t *testing.T) {
 }
 
 func BenchmarkTrackerFeed(b *testing.B) {
-	chunk := []byte(strings.Repeat("drwxr-xr-x  5 user staff  160 \x1b[1;34mdir\x1b[0m\r\n", 400))
-	tr := newTracker()
-	b.SetBytes(int64(len(chunk)))
-	for b.Loop() {
-		tr.feed(chunk)
+	var seq []byte
+	for i := 1; len(seq) < 16<<10; i++ {
+		seq = strconv.AppendInt(seq, int64(i), 10)
+		seq = append(seq, '\r', '\n')
+	}
+	for _, c := range []struct {
+		name  string
+		chunk []byte
+	}{
+		{"ls", []byte(strings.Repeat("drwxr-xr-x  5 user staff  160 \x1b[1;34mdir\x1b[0m\r\n", 400))},
+		{"seq", seq},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			tr := newTracker()
+			b.SetBytes(int64(len(c.chunk)))
+			for b.Loop() {
+				tr.feed(c.chunk)
+			}
+		})
 	}
 }
 
@@ -95,6 +110,7 @@ func TestTrackerPositions(t *testing.T) {
 		{"1mc\x1b[?2026l", 16, []int64{16}},
 		{"猫"[:1], 16, []int64{16}},
 		{"猫"[1:] + "\x1bc", 21, []int64{16, 21}},
+		{"\r\n\t\b\x1b[?2026l", 33, []int64{16, 21, 33}},
 	} {
 		tr.feed([]byte(step.out))
 		if tr.lastGround != step.lastGround || !slices.Equal(tr.syncEnds, step.syncEnds) {
@@ -102,7 +118,7 @@ func TestTrackerPositions(t *testing.T) {
 		}
 	}
 	tr.dropSyncEnds(16)
-	if !slices.Equal(tr.syncEnds, []int64{21}) {
+	if !slices.Equal(tr.syncEnds, []int64{21, 33}) {
 		t.Fatalf("after dropping to 16: %v", tr.syncEnds)
 	}
 }

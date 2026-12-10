@@ -13,7 +13,7 @@ Text is ground. When the text under the pet goes away, after `clear` for example
 
 ## Injection rules
 
-`internal/overlay` owns these. Its writer goroutine is the only thing that writes to the terminal. The pump plays the child's output onto the shadow and queues it; the writer sends it on in frames.
+`internal/overlay` owns these. Its writer goroutine is the only thing that writes to the terminal. The pump hands the child's output to the shadow and queues it; the writer sends it on in frames. The shadow catches up in batches, before each frame at the latest. In a flood of plain text it skips the lines that have already scrolled off.
 
 1. Inject only where the child's output is between sequences, never inside an unfinished escape sequence or UTF-8 character. A frame ends at the last such point. An unfinished sequence waits for its end, for at most one frame interval, and then goes on with the pets put back.
 2. Put every pet back before passing on any child byte, so a scroll never carries pet cells into scrollback.
@@ -53,7 +53,7 @@ Time is passed in, never read, so the whole pipeline replays from recorded sessi
 | Read as content | Never | Changed rows may be matched against triggers built into the binary, and the shell's command marks read (start, finish, exit status) |
 | Recognised by shape | Only the hotkey and the one key after it, and mouse reports while play mode is on | Blank or text, per cell |
 | Reaches pet code as | Counts and timing | Positions, trigger numbers and exit statuses, never text |
-| Held in memory | At most an unfinished mouse report, for milliseconds | The visible screen, as the terminal holds it; no scrollback |
+| Held in memory | At most an unfinished mouse report, for milliseconds | The visible screen, as the terminal holds it; no scrollback. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. |
 | Stored, logged or sent | Never | Never. littlepaws has no network code. |
 
 Tests hold this line:

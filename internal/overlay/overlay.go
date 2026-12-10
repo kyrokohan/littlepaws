@@ -36,6 +36,7 @@ type Overlay struct {
 	want      []Cell    // what the pets look like now
 	drawn     []Cell    // what is on the terminal now
 	lastFrame time.Time // when pets were last put back or drawn
+	lastIn    time.Time // when the child's output last came
 	stale     bool      // the shadow may not match the terminal until the next full clear
 	inSeq     bool      // the bytes sent so far end inside a sequence, so nothing of ours may follow yet
 	closed    bool
@@ -92,6 +93,7 @@ func (o *Overlay) Write(p []byte) (int, error) {
 		return 0, o.err
 	}
 	o.shadow.Write(p)
+	o.lastIn = o.now()
 	before := o.track.lastGround
 	o.track.feed(p)
 	switch {
@@ -182,9 +184,25 @@ func (o *Overlay) run(start []byte) {
 // never; last reports the final frame, after Close.
 func (o *Overlay) step() (wrote bool, next time.Duration, last bool) {
 	o.mu.Lock()
-	b, next, last := o.composeLocked(o.now())
+	now := o.now()
+	b, next, last := o.composeLocked(now)
 	o.buf = b
+	// Output waiting for the shadow is played on once the child has been quiet for an interval,
+	// so it is not held in memory for longer than a frame.
+	quiet := false
+	if o.shadow.Pending() > 0 {
+		if wait := o.lastIn.Add(interval).Sub(now); wait > 0 {
+			if next == 0 || wait < next {
+				next = wait
+			}
+		} else {
+			quiet = true
+		}
+	}
 	o.mu.Unlock()
+	if quiet {
+		o.shadow.Sync()
+	}
 	if len(b) == 0 {
 		return false, next, last
 	}
@@ -218,6 +236,10 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 		n = int(o.track.lastGround - qs)
 		cut = true
 	}
+	// Before the shadow is read, so that output between frames reaches it in one batch.
+	if wait := o.lastFrame.Add(interval).Sub(now); wait > 0 && len(o.drawn) > 0 && !o.closed {
+		return b, wait, false
+	}
 	var cells []Cell
 	if cut && !o.closed {
 		cells = o.allowedLocked()
@@ -232,9 +254,6 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 	}
 	if n == 0 && slices.Equal(cells, o.drawn) {
 		return b, o.tailWaitLocked(now), false
-	}
-	if wait := o.lastFrame.Add(interval).Sub(now); wait > 0 && len(o.drawn) > 0 && !o.closed {
-		return b, wait, false
 	}
 
 	switch {
@@ -322,13 +341,19 @@ func (o *Overlay) tailWaitLocked(now time.Time) time.Duration {
 // shortcut: a control character inside a held sequence, such as a line feed, does move the
 // shadow's cursor early; output that does that is malformed and rare.
 func (o *Overlay) allowedLocked() []Cell {
-	cols, rows := o.shadow.Size()
-	cx, cy := o.shadow.Cursor()
 	t := o.track
+	// Checked before the shadow is read, which makes it catch up.
+	if len(o.want) == 0 || o.stale || t.savedCursor || t.origin || t.insert {
+		return nil
+	}
+	cols, rows := o.shadow.Size()
+	if t.regionSet(rows) || o.shadow.AltScreen() {
+		return nil
+	}
 	// A cursor at the right edge may be waiting to wrap, which a restore can lose. After a wide
 	// character there, cvt reports it one column short of the last.
-	if o.stale || t.savedCursor || t.origin || t.insert || t.regionSet(rows) ||
-		o.shadow.AltScreen() || cx >= cols-2 {
+	cx, cy := o.shadow.Cursor()
+	if cx >= cols-2 {
 		return nil
 	}
 	var cells []Cell
