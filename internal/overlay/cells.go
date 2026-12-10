@@ -14,10 +14,11 @@ type Cell struct {
 	FG, BG uint8
 }
 
-// appendFrame appends one frame: blanks where old cells are gone, then the new cells, inside a
-// synchronized update and between a cursor save and restore, which also restores the colours.
-func appendFrame(b []byte, old, cells []Cell) []byte {
-	b = append(b, "\x1b[?2026h\x1b7"...)
+// appendCells appends what turns the old cells into the new ones, between a cursor save and
+// restore, which also restores the colours. It appends nothing when they are the same.
+func appendCells(b []byte, old, cells []Cell) []byte {
+	start := len(b)
+	b = append(b, "\x1b7"...)
 	for _, c := range old {
 		if !slices.Contains(cells, c) {
 			b = appendMove(b, c.X, c.Y)
@@ -35,7 +36,10 @@ func appendFrame(b []byte, old, cells []Cell) []byte {
 			b = utf8.AppendRune(b, c.Glyph)
 		}
 	}
-	return append(b, "\x1b[m\x1b8\x1b[?2026l"...)
+	if len(b) == start+2 {
+		return b[:start]
+	}
+	return append(b, "\x1b[m\x1b8"...)
 }
 
 // appendMove appends a move to column x of row y, both counted from 0.

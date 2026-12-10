@@ -1,9 +1,11 @@
 package overlay
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,21 +16,25 @@ import (
 	"github.com/kyrokohan/littlepaws/internal/screen"
 )
 
-// rig runs an overlay against two emulators standing in for the user's terminal: ref gets the
-// child's output alone, got gets what the overlay writes. Once the pets are erased, the two must
-// look the same.
+// rig runs an overlay, stepped by hand on a fake clock, against two emulators standing in for
+// the user's terminal: got gets everything the overlay writes, ref only the child's parts of it.
+// Before each child part, got must look like ref: every pet put back.
 type rig struct {
 	t        *testing.T
 	now      time.Time
 	ref, got *cvt.Emulator
 	ov       *Overlay
-	child    *tracker // the child's output alone, to check where frames land
-	piece    []byte   // the child's output being passed on now
-	frames   int
+	child    *tracker // the child's parts as sent, to check where ours land
+	sent     []byte   // the child's bytes given to the pump
+	written  []byte   // the child's bytes as they reached the terminal
+	writes   int
+	frames   int    // writes holding bytes of ours
+	last     []byte // the last write
+	lax      bool   // skip the comparison, after a resize leaves a pet behind
 }
 
 func newRig(t *testing.T, cols, rows int) *rig {
-	r := &rig{t: t, ref: cvt.NewEmulator(cols, rows), got: cvt.NewEmulator(cols, rows), child: newTracker()}
+	r := &rig{t: t, now: time.Unix(1_000_000, 0), ref: cvt.NewEmulator(cols, rows), got: cvt.NewEmulator(cols, rows), child: newTracker()}
 	go io.Copy(io.Discard, r.ref)
 	go io.Copy(io.Discard, r.got)
 	shadow := screen.New(cols, rows)
@@ -42,29 +48,65 @@ type rigTerm struct{ r *rig }
 
 func (w rigTerm) Write(p []byte) (int, error) {
 	r := w.r
-	if len(p) > 0 && len(r.piece) > 0 && &p[0] == &r.piece[0] {
-		r.child.feed(p)
-	} else {
-		if !r.child.ground() {
-			r.t.Errorf("a frame was written inside a sequence: %q", p)
+	r.writes++
+	from, ours := 0, false
+	for _, pt := range r.ov.parts {
+		seg := p[from:pt.end]
+		from = pt.end
+		if pt.child {
+			if !r.lax {
+				r.sameScreens()
+			}
+			r.ref.Write(seg)
+			r.child.feed(seg)
+			r.written = append(r.written, seg...)
+		} else if len(seg) > 0 {
+			if !r.child.ground() {
+				r.t.Errorf("bytes of ours inside a sequence: %q", seg)
+			}
+			ours = true
 		}
+		r.got.Write(seg)
+	}
+	if from != len(p) {
+		r.t.Fatalf("parts cover %d of %d bytes", from, len(p))
+	}
+	if ours {
 		r.frames++
 	}
-	return r.got.Write(p)
+	r.last = append(r.last[:0], p...)
+	return len(p), nil
 }
 
 // out is the child writing b.
 func (r *rig) out(b []byte) {
-	r.ref.Write(b)
-	r.piece = b
+	r.sent = append(r.sent, b...)
 	r.ov.Write(b)
-	r.piece = nil
 }
 
 func (r *rig) outs(s string) { r.out([]byte(s)) }
 
-// wait lets the output go quiet.
-func (r *rig) wait() { r.now = r.now.Add(quiet) }
+// step lets the writer send what is due.
+func (r *rig) step() { r.ov.step() }
+
+// wait lets one frame interval pass.
+func (r *rig) wait() { r.now = r.now.Add(interval) }
+
+// close closes the overlay as Close does, without a writer goroutine, then checks that the
+// terminal got every byte of the child's, in order, and no pet.
+func (r *rig) close() {
+	r.t.Helper()
+	r.ov.mu.Lock()
+	r.ov.closed = true
+	r.ov.mu.Unlock()
+	if _, _, last := r.ov.step(); !last {
+		r.t.Fatal("the frame after Close was not the last")
+	}
+	if !bytes.Equal(r.written, r.sent) {
+		r.t.Fatalf("the child's bytes changed on the way:\nsent    %q\nwritten %q", r.sent, r.written)
+	}
+	r.sameScreens()
+}
 
 // block is a two-cell magenta block at column x of row y.
 func block(x, y int) []Cell {
@@ -105,80 +147,156 @@ func (r *rig) sameScreens() {
 
 const clear = "\x1b[H\x1b[2J"
 
-func TestNothingDrawnUntilCleared(t *testing.T) {
+// shown draws a block at column x of row y on a cleared screen and lets a second pass by, so the
+// next output is the first after a pause.
+func shown(t *testing.T, x, y int) *rig {
 	r := newRig(t, 20, 6)
-	r.outs("$ ")
-	r.wait()
-	r.ov.Show(block(10, 2))
-	if r.frames != 0 {
-		t.Fatal("drew before the screen was known")
-	}
 	r.outs(clear + "$ ")
-	r.wait()
-	r.ov.sync()
-	if r.frames != 1 || !r.shows(10, 2) || !r.shows(11, 2) {
-		t.Fatalf("after a clear: %d frames, block shown %t", r.frames, r.shows(10, 2))
+	r.step()
+	r.ov.Show(block(x, y))
+	r.step()
+	if r.frames != 1 || !r.shows(x, y) {
+		t.Fatalf("the block did not show: %d frames", r.frames)
+	}
+	r.now = r.now.Add(time.Second)
+	return r
+}
+
+func TestStartScrollsOldScreen(t *testing.T) {
+	var got bytes.Buffer
+	shadow := screen.New(20, 3)
+	defer shadow.Close()
+	o := New(&got, shadow)
+	o.Close()
+	if want := "\x1b[3;1H\n\n\n\x1b[H"; got.String() != want {
+		t.Fatalf("start wrote %q, want %q", got.String(), want)
 	}
 }
 
-func TestWaitsForQuiet(t *testing.T) {
-	r := newRig(t, 20, 6)
-	r.outs(clear + "$ ")
-	r.ov.Show(block(10, 2))
-	if r.frames != 0 {
-		t.Fatal("drew while output was arriving")
-	}
-	r.now = r.now.Add(quiet - time.Millisecond)
-	r.ov.sync()
-	if r.frames != 0 {
-		t.Fatal("drew before the output went quiet")
-	}
-	r.now = r.now.Add(time.Millisecond)
-	r.ov.sync()
-	if r.frames != 1 {
-		t.Fatal("did not draw once the output went quiet")
-	}
-}
-
-func TestErasedBeforeOutput(t *testing.T) {
-	r := newRig(t, 20, 6)
-	r.outs(clear + "$ ")
-	r.wait()
-	r.ov.Show(block(10, 2))
+func TestPutBackBeforeOutput(t *testing.T) {
+	r := shown(t, 10, 2)
 	r.outs("ls\r\nfile\r\n$ ")
-	if r.shows(10, 2) {
-		t.Fatal("the block stayed through output")
+	r.step()
+	if r.frames != 2 || !r.shows(10, 2) {
+		t.Fatalf("after output: %d frames, block shown %t", r.frames, r.shows(10, 2))
 	}
-	r.sameScreens()
+	r.close()
 }
 
-// Pets scroll away with nothing: output that scrolls the screen erases them first.
+// Pets scroll away with nothing: output that scrolls the screen puts them back first.
 func TestNothingScrollsAway(t *testing.T) {
-	r := newRig(t, 20, 3)
-	r.outs(clear + "$ ")
+	r := shown(t, 10, 0)
+	r.outs("\r\n\r\n\r\n\r\n\r\n\r\n")
+	r.step()
+	r.close()
+}
+
+func TestPacing(t *testing.T) {
+	r := shown(t, 10, 3)
+	r.outs("a")
+	r.step()
+	if r.frames != 2 {
+		t.Fatal("the first output after a pause waited")
+	}
+	for range 50 {
+		r.now = r.now.Add(interval / 100)
+		r.outs("b")
+		r.step()
+	}
+	if r.frames != 2 {
+		t.Fatalf("%d frames inside one interval", r.frames-1)
+	}
 	r.wait()
-	r.ov.Show(block(10, 0))
-	r.outs("\r\n\r\n\r\n\r\n")
-	r.sameScreens()
+	r.step()
+	if r.frames != 3 || !bytes.Contains(r.last, []byte(strings.Repeat("b", 50))) {
+		t.Fatalf("the waiting output did not go as one frame: %d frames", r.frames)
+	}
+	writes := r.writes
+	r.wait()
+	r.step()
+	r.ov.Show(block(10, 3))
+	r.step()
+	if r.writes != writes {
+		t.Fatal("wrote with nothing to change")
+	}
+	r.close()
+}
+
+func TestNoPetsNoExtraBytes(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear + "$ ls")
+	r.step()
+	r.outs("\x1b[31")
+	r.step()
+	if r.frames != 0 || !bytes.Equal(r.written, r.sent) {
+		t.Fatalf("with no pets: %d frames, held %q", r.frames, r.sent[len(r.written):])
+	}
+	r.close()
+}
+
+func TestTailWaits(t *testing.T) {
+	r := shown(t, 10, 3)
+	r.outs("ab\x1b[3")
+	r.step()
+	if !bytes.HasSuffix(r.written, []byte("ab")) || !r.shows(10, 3) {
+		t.Fatalf("an unfinished sequence did not wait: written %q", r.written)
+	}
+	r.outs("1mc")
+	r.wait()
+	r.step()
+	if !bytes.Equal(r.written, r.sent) || !r.shows(10, 3) {
+		t.Fatalf("the finished sequence did not go: written %q", r.written)
+	}
+
+	// A tail that waits a whole interval goes on with the pets put back.
+	r.now = r.now.Add(time.Second)
+	r.outs("d\x1b]0;title")
+	r.step()
+	r.wait()
+	r.step()
+	if !bytes.Equal(r.written, r.sent) || r.shows(10, 3) {
+		t.Fatalf("a stale tail: written %q, block shown %t", r.written, r.shows(10, 3))
+	}
+	r.outs("\x07")
+	r.step()
+	if !r.shows(10, 3) {
+		t.Fatal("the block did not return once the sequence ended")
+	}
+	r.close()
+}
+
+func TestChildSync(t *testing.T) {
+	r := shown(t, 10, 3)
+	r.outs("\x1b[?2026hfoo")
+	r.step()
+	if bytes.HasSuffix(r.last, []byte("\x1b[?2026l")) {
+		t.Fatal("ended the child's synchronized update")
+	}
+	r.now = r.now.Add(time.Second)
+	r.outs("bar\x1b[?2026lbaz")
+	r.step()
+	if !bytes.Contains(r.last, []byte("\x1b[?2026l\x1b[?2026hbaz")) || !bytes.HasSuffix(r.last, []byte("\x1b[?2026l")) {
+		t.Fatalf("ours was not opened again after the child's ended: %q", r.last)
+	}
+	r.close()
 }
 
 func TestUnsafeStates(t *testing.T) {
 	for _, tc := range []struct{ name, out string }{
-		{"inside a sequence", "\x1b["},
-		{"inside a character", "猫"[:1]},
 		{"saved cursor", "\x1b7"},
 		{"scroll region", "\x1b[2;3r"},
 		{"origin mode", "\x1b[?6h"},
 		{"insert mode", "\x1b[4h"},
-		{"child's synchronized update", "\x1b[?2026h"},
 		{"alternate screen", "\x1b[?1049h"},
 		{"cursor in the last column", "\x1b[1;20H"},
+		{"wrap waiting after a wide character", "\x1b[1;19H猫"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, 20, 6)
 			r.outs(clear + "$ " + tc.out)
-			r.wait()
+			r.step()
 			r.ov.Show(block(10, 2))
+			r.step()
 			if r.frames != 0 {
 				t.Fatal("drew")
 			}
@@ -189,12 +307,13 @@ func TestUnsafeStates(t *testing.T) {
 func TestTextWins(t *testing.T) {
 	r := newRig(t, 20, 6)
 	r.outs(clear + "abcdef")
-	r.wait()
+	r.step()
 	var cells []Cell
 	for x := range 9 {
 		cells = append(cells, Cell{X: x, Y: 0, Glyph: ' ', BG: 201})
 	}
 	r.ov.Show(cells)
+	r.step()
 	for x := range 9 {
 		// Text at 0 to 5, the cursor at 6; 7 and 8 are free.
 		if want := x >= 7; r.shows(x, 0) != want {
@@ -209,8 +328,9 @@ func TestTextWins(t *testing.T) {
 func TestRowsWithWideCharactersAreLeftAlone(t *testing.T) {
 	r := newRig(t, 20, 6)
 	r.outs(clear + "猫\r\n\r\n")
-	r.wait()
+	r.step()
 	r.ov.Show(append(block(10, 0), block(10, 1)...))
+	r.step()
 	if r.shows(10, 0) {
 		t.Error("drew on a row with a wide character")
 	}
@@ -219,62 +339,93 @@ func TestRowsWithWideCharactersAreLeftAlone(t *testing.T) {
 	}
 }
 
-func TestUnchangedWritesNothing(t *testing.T) {
-	r := newRig(t, 20, 6)
-	r.outs(clear)
-	r.wait()
-	r.ov.Show(block(10, 2))
-	r.ov.Show(block(10, 2))
-	r.ov.sync()
-	if r.frames != 1 {
-		t.Fatalf("%d frames for one unchanged block", r.frames)
-	}
-}
-
 func TestMovesInOneFrame(t *testing.T) {
-	r := newRig(t, 20, 6)
-	r.outs(clear)
-	r.wait()
-	r.ov.Show(block(10, 2))
+	r := shown(t, 10, 2)
 	r.ov.Show(block(11, 2))
+	r.step()
 	if r.frames != 2 || r.shows(10, 2) || !r.shows(11, 2) || !r.shows(12, 2) {
 		t.Fatalf("after a move: %d frames", r.frames)
 	}
+	r.close()
 }
 
 func TestResizeHidesUntilCleared(t *testing.T) {
-	r := newRig(t, 20, 6)
-	r.outs(clear)
-	r.wait()
+	r := shown(t, 10, 2)
 	r.ov.Resize(20, 6)
-	r.ov.Show(block(10, 2))
-	if r.frames != 1 {
+	r.ov.Show(block(11, 2))
+	r.step()
+	if r.frames != 2 {
 		t.Fatal("a resize to the same size hid the block")
 	}
+	r.lax = true // the block drawn before the resize stays behind, as on a real terminal
 	r.ov.Resize(30, 6)
-	r.ov.Show(block(11, 2))
-	if r.frames != 1 {
+	r.wait()
+	r.ov.Show(block(12, 2))
+	r.step()
+	if r.frames != 2 {
 		t.Fatal("drew after a resize")
 	}
 	r.outs(clear)
 	r.wait()
-	r.ov.sync()
-	if r.frames != 2 {
+	r.step()
+	if r.frames != 3 || !r.shows(12, 2) {
 		t.Fatal("did not draw after a clear")
 	}
 }
 
 func TestCloseErases(t *testing.T) {
-	r := newRig(t, 20, 6)
-	r.outs(clear + "$ ")
-	r.wait()
-	r.ov.Show(block(10, 2))
-	r.ov.Close()
-	r.sameScreens()
+	r := shown(t, 10, 2)
+	r.close()
+	writes := r.writes
 	r.ov.Show(block(5, 2))
-	r.ov.sync()
-	if r.frames != 2 {
-		t.Fatalf("%d frames: drew after Close", r.frames)
+	r.step()
+	if r.writes != writes {
+		t.Fatal("drew after Close")
+	}
+}
+
+// A terminal that stops reading stops the pump once the queue is full, and then everything
+// arrives, in order.
+func TestPumpWaitsWhenFull(t *testing.T) {
+	pr, pw := io.Pipe()
+	shadow := screen.New(80, 24)
+	defer shadow.Close()
+	o := newOverlay(pw, shadow, time.Now)
+	go o.run(nil)
+
+	data := []byte(strings.Repeat("0123456789abcdefghijklmnopqrstuvwxyz\r\n", (5*maxQueue/2)/38))
+	var pumped atomic.Int64
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		for b := data; len(b) > 0; {
+			n := min(len(b), 32<<10)
+			o.Write(b[:n])
+			pumped.Add(int64(n))
+			b = b[n:]
+		}
+	}()
+	// Wait until the pump stops moving.
+	for prev, still := int64(-1), 0; still < 5; time.Sleep(20 * time.Millisecond) {
+		if p := pumped.Load(); p == prev {
+			still++
+		} else {
+			prev, still = p, 0
+		}
+	}
+	// The writer holds at most one queue's worth in its blocked write; the queue holds the rest.
+	if p := pumped.Load(); p < maxQueue || p > 2*maxQueue+32<<10 {
+		t.Fatalf("pumped %d bytes into a terminal that reads nothing", p)
+	}
+	var got []byte
+	read := make(chan struct{})
+	go func() { got, _ = io.ReadAll(pr); close(read) }()
+	<-pumpDone
+	o.Close()
+	pw.Close()
+	<-read
+	if !bytes.Equal(got, data) {
+		t.Fatalf("got %d bytes, want %d, or out of order", len(got), len(data))
 	}
 }
 
@@ -344,9 +495,10 @@ func token(s *source, cols, rows int) string {
 	}
 }
 
-// transparency plays a session picked by data through the overlay, cut at points data picks,
-// showing pets at moments data picks, and checks that erasing them leaves the screen as though
-// they had never been.
+// transparency plays a session picked by data through the overlay: cut at points data picks,
+// with pets shown, the clock moved and the writer stepped at moments it picks. The rig checks
+// that pets are put back before every byte of the child's, and that our bytes start only between
+// sequences; at the end the child's bytes must have arrived unchanged.
 func transparency(t *testing.T, data []byte) {
 	const cols, rows = 20, 6
 	r := newRig(t, cols, rows)
@@ -357,18 +509,22 @@ func transparency(t *testing.T, data []byte) {
 			n := 1 + s.next()%len(tok)
 			r.out(tok[:n])
 			tok = tok[n:]
-			if s.next()%3 == 0 {
-				r.wait()
+			switch s.next() % 4 {
+			case 0:
 				var cells []Cell
 				for range 1 + s.next()%4 {
 					cells = append(cells, Cell{X: s.next() % cols, Y: s.next() % rows, Glyph: []rune{' ', '▀'}[s.next()%2], FG: 15, BG: 201})
 				}
 				r.ov.Show(cells)
+			case 1:
+				r.now = r.now.Add(time.Duration(s.next()%3) * interval / 2)
+			}
+			if s.next()%2 == 0 {
+				r.step()
 			}
 		}
 	}
-	r.ov.Close()
-	r.sameScreens()
+	r.close()
 }
 
 func TestTransparency(t *testing.T) {
@@ -385,4 +541,25 @@ func FuzzTransparency(f *testing.F) {
 	f.Add([]byte{4, 0, 3, 0, 0, 2, 5, 6, 1, 2, 3, 4})
 	f.Add([]byte("\x04\x00\x0f\x00\x00\x00\x06\x00\x00\x00\x13\x01\x02"))
 	f.Fuzz(transparency)
+}
+
+// BenchmarkPump times the output path in 1 KB chunks, as reads arrive, with a block on screen:
+// the pump on this goroutine, the writer on its own, the terminal a sink.
+func BenchmarkPump(b *testing.B) {
+	shadow := screen.New(120, 40)
+	defer shadow.Close()
+	o := newOverlay(io.Discard, shadow, time.Now)
+	go o.run(nil)
+	o.Write([]byte(clear))
+	o.Show(block(100, 0))
+	chunk := []byte(strings.Repeat("drwxr-xr-x  5 user staff  160 \x1b[1;34mdir\x1b[0m\r\n", 2000))
+	b.SetBytes(int64(len(chunk)))
+	for b.Loop() {
+		for c := chunk; len(c) > 0; {
+			n := min(len(c), 1<<10)
+			o.Write(c[:n])
+			c = c[n:]
+		}
+	}
+	o.Close()
 }

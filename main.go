@@ -54,7 +54,7 @@ func run() int {
 	cmd := exec.Command(shell)
 	cmd.Env = append(os.Environ(), envPID+"="+strconv.Itoa(os.Getpid()))
 	ov := overlay.New(os.Stdout, shadow)
-	go blink(ov, shadow)
+	go testBlock(ov, shadow)
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize)
 	ov.Close()
 	if err != nil {
@@ -64,22 +64,18 @@ func run() int {
 	return status
 }
 
-// blink shows a two-cell magenta block at the right end of the topmost row free there, on and
-// off twice a second: the spike's stand-in for a pet.
-func blink(ov *overlay.Overlay, shadow *screen.Screen) {
-	on := false
-	for range time.Tick(500 * time.Millisecond) {
-		on = !on
+// testBlock keeps a two-cell magenta block at the right end of the topmost row free there,
+// placed again ten times a second: the spike's stand-in for a pet. Unmoved, it writes nothing.
+func testBlock(ov *overlay.Overlay, shadow *screen.Screen) {
+	for range time.Tick(100 * time.Millisecond) {
 		var cells []overlay.Cell
-		if on {
-			cols, rows := shadow.Size()
-			// The last column stays free, so the block takes the two before it.
-			x := cols - 3
-			for y := range rows {
-				if shadow.At(x, y) == screen.Blank && shadow.At(x+1, y) == screen.Blank && shadow.Plain(y) {
-					cells = []overlay.Cell{{X: x, Y: y, Glyph: ' ', BG: 201}, {X: x + 1, Y: y, Glyph: ' ', BG: 201}}
-					break
-				}
+		cols, rows := shadow.Size()
+		// The last column stays free, so the block takes the two before it.
+		x := cols - 3
+		for y := range rows {
+			if shadow.At(x, y) == screen.Blank && shadow.At(x+1, y) == screen.Blank && shadow.Plain(y) {
+				cells = []overlay.Cell{{X: x, Y: y, Glyph: ' ', BG: 201}, {X: x + 1, Y: y, Glyph: ' ', BG: 201}}
+				break
 			}
 		}
 		ov.Show(cells)
