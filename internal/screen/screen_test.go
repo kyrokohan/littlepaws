@@ -331,3 +331,25 @@ func TestCursorLineToTopRefuses(t *testing.T) {
 		s.Close()
 	}
 }
+
+// Kinds sees what At sees, cell for cell, in one look.
+func TestKindsAgreesWithAt(t *testing.T) {
+	for _, out := range []string{
+		"hi there\r\n\x1b[41m  \x1b[m\x1b[7m \x1b[m\x1b[4m \x1b[m\x1b[31m \x1b[m",
+		"猫x\r\n─│>\r\na\U0001F44Db\r\nabéc",
+		"a\U0001F468‍\U0001F469b\r\nxxxxxxxx猫\r\na�b",
+	} {
+		s := New(10, 4)
+		s.Write([]byte(out))
+		kinds, cols, cx, cy := s.Kinds(nil)
+		if p := s.emu.CursorPosition(); cols != 10 || len(kinds) != 40 || cx != p.X || cy != p.Y {
+			t.Fatalf("after %q: %d kinds, %d wide, cursor %d,%d", out, len(kinds), cols, cx, cy)
+		}
+		for i, k := range kinds {
+			if at := s.At(i%cols, i/cols); k != at {
+				t.Errorf("after %q: cell %d,%d is %d, At says %d", out, i%cols, i/cols, k, at)
+			}
+		}
+		s.Close()
+	}
+}

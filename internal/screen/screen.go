@@ -230,6 +230,32 @@ func (s *Screen) Close() error {
 	return s.emu.Close()
 }
 
+// Kinds appends to dst what each cell shows, row by row, and returns it with the width and the
+// cursor's cell: the whole screen in one look, as pets see it.
+func (s *Screen) Kinds(dst []Kind) (kinds []Kind, cols, cx, cy int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncLocked()
+	cur := s.emu.CursorPosition()
+	return s.appendKindsLocked(dst), s.emu.Width(), cur.X, cur.Y
+}
+
+// appendKindsLocked appends what each cell shows, row by row, scanning each row once.
+func (s *Screen) appendKindsLocked(dst []Kind) []Kind {
+	cols, rows := s.emu.Width(), s.emu.Height()
+	for y := range rows {
+		unsure := s.firstUnsureLocked(y, cols)
+		for x := range cols {
+			k := Unsure
+			if x < unsure {
+				k = kind(s.emu.CellAt(x, y))
+			}
+			dst = append(dst, k)
+		}
+	}
+	return dst
+}
+
 // WriteMask writes what the shadow sees, one line per row: '.' blank, '#' text, '?' unsure,
 // '@' the cursor. It never writes the characters themselves.
 func (s *Screen) WriteMask(w io.Writer) error {
@@ -238,20 +264,15 @@ func (s *Screen) WriteMask(w io.Writer) error {
 	s.syncLocked()
 	cols, rows := s.emu.Width(), s.emu.Height()
 	cur := s.emu.CursorPosition()
+	kinds := s.appendKindsLocked(nil)
 	b := bufio.NewWriter(w)
 	fmt.Fprintf(b, "%dx%d cursor %d,%d alt=%t\n", cols, rows, cur.X, cur.Y, s.emu.IsAltScreen())
 	for y := range rows {
-		unsure := s.firstUnsureLocked(y, cols)
 		for x := range cols {
-			switch {
-			case x == cur.X && y == cur.Y:
+			if x == cur.X && y == cur.Y {
 				b.WriteByte('@')
-			case x >= unsure:
-				b.WriteByte('?')
-			case kind(s.emu.CellAt(x, y)) == Text:
-				b.WriteByte('#')
-			default:
-				b.WriteByte('.')
+			} else {
+				b.WriteByte(".#?"[kinds[y*cols+x]])
 			}
 		}
 		b.WriteByte('\n')
