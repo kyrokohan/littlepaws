@@ -855,6 +855,54 @@ func TestPerch(t *testing.T) {
 	}
 }
 
+// A pet jumps up at most three times its height, and down from any height.
+func TestReach(t *testing.T) {
+	// The cat stands on the floor of a 14-row screen, with a ledge `up` rows above its feet.
+	ledge := func(up int) string {
+		rows := make([]string, 14)
+		for i := range rows {
+			rows[i] = strings.Repeat(".", 32)
+		}
+		rows[14-up] = strings.Repeat("#", 31) + "."
+		for i := 11; i < 14; i++ {
+			rows[i] = "..cccccccccc" + strings.Repeat(".", 20)
+		}
+		return m(rows...)
+	}
+	for _, tc := range []struct {
+		name string
+		up   int
+		y    int
+	}{
+		{"nine rows up is in reach", 9, 10},
+		{"ten rows up is not", 10, 28},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, p := parse(t, ledge(tc.up))
+			if _, y, ok := Perch(p, tr, nil); !ok || y != tc.y {
+				t.Fatalf("perch on half row %d ok %t, want %d", y, ok, tc.y)
+			}
+		})
+	}
+	t.Run("a jump out of reach is refused", func(t *testing.T) {
+		p := cat()
+		p.X, p.Y = 2, 28
+		if q := Jump(p, 2, 9); q != p {
+			t.Fatalf("jumped 19 half rows up: %+v", q)
+		}
+		if q := Jump(p, 2, 10); !q.Air {
+			t.Fatal("refused a jump 18 half rows up")
+		}
+	})
+	t.Run("down, any height", func(t *testing.T) {
+		p := cat()
+		p.X, p.Y = 2, 6
+		if q := Jump(p, 2, 200); !q.Air {
+			t.Fatal("refused a jump far down")
+		}
+	})
+}
+
 func TestJump(t *testing.T) {
 	// A wall stands between the pet on the floor and a ledge on the right.
 	wall := m(

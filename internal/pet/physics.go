@@ -47,6 +47,7 @@ const (
 	jumpMax  = 0.9   // seconds, a jump of jumpFar cells or more
 	jumpFar  = 60.0  // cells
 	jumpLift = 3     // half rows the arc's top rises above the straight line, plus half the climb
+	jumpUp   = 3     // how many times its own height a pet can jump up; down, any distance
 )
 
 // Pet is one pet's body and motion. Positions are whole columns across and half rows down, the
@@ -213,14 +214,15 @@ func walk(p Pet, t Terrain, taken []Box, s float64) Pet {
 }
 
 // Perch is the best spot on the screen for p to rest, with its box's left column at x and its
-// feet on half row y, among those where it lands and no other pet is. In order, it prefers: no
-// unsure cell or the cursor's cell in its box, its box off the cursor's row, the fewest text
-// cells covered, text rather than the bottom edge, and the nearest. ok is false when none fits.
+// feet on half row y, among those where it lands, it reaches and no other pet is. In order, it
+// prefers: no unsure cell or the cursor's cell in its box, its box off the cursor's row, the
+// fewest text cells covered, text rather than the bottom edge, and the nearest. ok is false when
+// none fits.
 func Perch(p Pet, t Terrain, taken []Box) (x, y int, ok bool) {
 	var best [5]int
 	for cy := p.H + p.H%2; cy <= t.floor(); cy += 2 {
 		for cx := 0; t.fits(p, cx); cx++ {
-			if !t.lands(p, cx, cy) || !free(p, cx, cy, taken) {
+			if !t.lands(p, cx, cy) || !reaches(p, cy) || !free(p, cx, cy, taken) {
 				continue
 			}
 			rank := t.rank(p, cx, cy)
@@ -270,9 +272,9 @@ func less(a, b [5]int) bool {
 
 // Jump starts p on an arc to the spot with its box's left column at x and its feet on half row y,
 // passing in front of whatever is between. At the end it lands if the spot still holds it, and
-// falls from there if not. A pet in the air cannot jump.
+// falls from there if not. A pet in the air cannot jump, nor to a spot out of its reach.
 func Jump(p Pet, x, y int) Pet {
-	if p.Air {
+	if p.Air || !reaches(p, y) {
 		return p
 	}
 	dx, dy := float64(x-p.X), float64(y-p.Y)
@@ -285,6 +287,10 @@ func Jump(p Pet, x, y int) Pet {
 	p.Air, p.VX, p.fx = true, 0, 0
 	return p
 }
+
+// reaches reports whether p, standing, can jump to a spot with its feet on half row y: up at most
+// jumpUp times its own height, down any distance.
+func reaches(p Pet, y int) bool { return p.Y-y <= jumpUp*p.H }
 
 // at is where the arc is after j.t seconds: a straight line from start to end, lifted by a
 // parabola that is j.top high at the middle and 0 at both ends.

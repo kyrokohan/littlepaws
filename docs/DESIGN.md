@@ -54,6 +54,7 @@ Positions are whole columns across and half rows down, the pixels of a half-bloc
 - Once standing, it stays while text is under a foot. Text that scrolls runs under it, like a treadmill. With nothing under its feet it falls.
 - A falling or jumping pet passes in front of text, which is put back behind it (rule 4).
 - It rests where it can be drawn whole, off the cursor's row, covering the fewest cells of text, and where no other pet is. On a full screen it covers text.
+- It jumps up at most three times its own height, and down from any height. Text higher up is out of its reach.
 - It never stands above the top row, in the last column, or on a cell the shadow is unsure of.
 
 Known limit: a space with a background colour counts as text. In a program that paints every cell, a pet has only the bottom edge.
