@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -97,5 +98,46 @@ func TestOnlyTheOverlayPutsBack(t *testing.T) {
 		if strings.Contains(string(b), "AppendRestore") {
 			t.Errorf("%s names AppendRestore", file)
 		}
+	}
+}
+
+// Pet code learns which cells are blank, text or unsure and never the text, as docs/DESIGN.md
+// says: it imports neither the shadow nor the overlay, and none of its types can hold text.
+func TestPetsSeeNoText(t *testing.T) {
+	dir := filepath.Join("internal", "pet")
+	found := false
+	for file, paths := range imports(t) {
+		if filepath.Dir(file) != dir {
+			continue
+		}
+		found = true
+		for _, p := range paths {
+			if strings.HasSuffix(p, "/internal/screen") || strings.HasSuffix(p, "/internal/overlay") {
+				t.Errorf("%s imports %s", file, p)
+			}
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			st, ok := n.(*ast.StructType)
+			if !ok {
+				return true
+			}
+			for _, field := range st.Fields.List {
+				// Also inside slices, maps, arrays and pointers.
+				ast.Inspect(field.Type, func(n ast.Node) bool {
+					if id, ok := n.(*ast.Ident); ok && (id.Name == "string" || id.Name == "byte" || id.Name == "rune") {
+						t.Errorf("%s: a struct field holds %s", file, id.Name)
+					}
+					return true
+				})
+			}
+			return true
+		})
+	}
+	if !found {
+		t.Errorf("%s: no Go files found", dir)
 	}
 }

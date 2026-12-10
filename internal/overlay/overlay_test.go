@@ -905,12 +905,21 @@ func BenchmarkPump(b *testing.B) {
 		seq = strconv.AppendInt(seq, int64(i), 10)
 		seq = append(seq, '\r', '\n')
 	}
+	// The stand-in box from #4: 10 columns by 3 rows.
+	var box []Cell
+	for y := range 3 {
+		for x := range 10 {
+			box = append(box, Cell{X: 100 + x, Y: y, Glyph: ' ', BG: 201})
+		}
+	}
 	for _, c := range []struct {
 		name  string
 		chunk []byte
+		pets  []Cell
 	}{
-		{"ls", []byte(strings.Repeat("drwxr-xr-x  5 user staff  160 \x1b[1;34mdir\x1b[0m\r\n", 40000))},
-		{"seq", seq},
+		{"ls", []byte(strings.Repeat("drwxr-xr-x  5 user staff  160 \x1b[1;34mdir\x1b[0m\r\n", 40000)), block(100, 0)},
+		{"seq", seq, block(100, 0)},
+		{"seq-box", seq, box},
 	} {
 		b.Run(c.name, func(b *testing.B) {
 			shadow := screen.New(120, 40)
@@ -918,7 +927,7 @@ func BenchmarkPump(b *testing.B) {
 			o := newOverlay(io.Discard, shadow, time.Now)
 			go o.run(nil)
 			o.Write([]byte(clear))
-			o.Show(block(100, 0))
+			o.Show(c.pets)
 			b.SetBytes(int64(len(c.chunk)))
 			for b.Loop() {
 				for d := c.chunk; len(d) > 0; {

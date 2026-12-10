@@ -15,6 +15,7 @@ import (
 
 	"github.com/kyrokohan/littlepaws/internal/input"
 	"github.com/kyrokohan/littlepaws/internal/overlay"
+	"github.com/kyrokohan/littlepaws/internal/pet"
 	"github.com/kyrokohan/littlepaws/internal/relay"
 	"github.com/kyrokohan/littlepaws/internal/screen"
 )
@@ -62,7 +63,7 @@ func run() int {
 	// The terminal's answers to the overlay's cursor requests come back with the keys.
 	keys := input.New(ov.CursorAt)
 	ov.Ask(keys.Asked)
-	go testBlock(ov, shadow)
+	go testBox(ov, shadow)
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To)
 	ov.Close()
 	return exit(status, err)
@@ -77,23 +78,74 @@ func exit(status int, err error) int {
 	return status
 }
 
-// testBlock bounces a two-cell magenta block across the whole screen, one cell every 50 ms: the
-// spike's stand-in for a pet. The overlay leaves out the cells it may not cover.
-func testBlock(ov *overlay.Overlay, shadow *screen.Screen) {
-	x, y, dx, dy := 0, 0, 1, 1
-	for range time.Tick(50 * time.Millisecond) {
-		cols, rows := shadow.Size()
-		// The last column stays free, so the block's left cell goes no further than cols-3.
-		right := max(cols-3, 0)
-		if x+dx < 0 || x+dx > right {
-			dx = -dx
+// testBox runs a magenta box the cat's size on the pets' physics, the stand-in until #6 brings
+// the cat: it falls in, paces, rests two seconds and leaps to the best spot when there is a
+// better one than where it is.
+func testBox(ov *overlay.Overlay, shadow *screen.Screen) {
+	const (
+		tick  = time.Second / 12
+		rest  = 2 * time.Second
+		speed = 6.0 // columns a second
+	)
+	cols, _ := shadow.Size()
+	p := pet.Pet{X: max(cols/2-5, 0), W: 10, H: 6, FootL: 3, FootR: 7, Air: true}
+	var (
+		t     pet.Terrain
+		kinds []screen.Kind
+		cells []overlay.Cell
+		still time.Duration
+		dir   = 1.0
+	)
+	for range time.Tick(tick) {
+		t, kinds = look(shadow, t, kinds)
+		if !p.Air && p.VX == 0 {
+			if still += tick; still >= rest {
+				still = 0
+				if x, y, ok := pet.Perch(p, t, nil); ok && (x != p.X || y != p.Y) {
+					p = pet.Jump(p, x, y)
+				} else {
+					dir = -dir
+					p.VX = dir * speed
+				}
+			}
 		}
-		if y+dy < 0 || y+dy > rows-1 {
-			dy = -dy
-		}
-		x, y = min(max(x+dx, 0), right), min(max(y+dy, 0), max(rows-1, 0))
-		ov.Show([]overlay.Cell{{X: x, Y: y, Glyph: ' ', BG: 201}, {X: x + 1, Y: y, Glyph: ' ', BG: 201}})
+		p = pet.Step(p, t, nil, tick)
+		cells = boxCells(cells[:0], p)
+		ov.Show(cells)
 	}
+}
+
+// look copies what the shadow shows into t, as pets see it, reusing t's and kinds' memory.
+func look(s *screen.Screen, t pet.Terrain, kinds []screen.Kind) (pet.Terrain, []screen.Kind) {
+	kinds, t.Cols, t.CursorX, t.CursorY = s.Kinds(kinds[:0])
+	t.Rows = 0
+	if t.Cols > 0 {
+		t.Rows = len(kinds) / t.Cols
+	}
+	t.Cells = t.Cells[:0]
+	for _, k := range kinds {
+		switch k {
+		case screen.Text:
+			t.Cells = append(t.Cells, pet.Text)
+		case screen.Unsure:
+			t.Cells = append(t.Cells, pet.Unsure)
+		default:
+			t.Cells = append(t.Cells, pet.Blank)
+		}
+	}
+	return t, kinds
+}
+
+// boxCells appends the cells of p's box in whole rows, its feet rounded down to a row's edge.
+// The overlay leaves out cells off the screen.
+func boxCells(dst []overlay.Cell, p pet.Pet) []overlay.Cell {
+	bottom := (p.Y + 1) / 2
+	for y := bottom - p.H/2; y < bottom; y++ {
+		for x := p.X; x < p.X+p.W; x++ {
+			dst = append(dst, overlay.Cell{X: x, Y: y, Glyph: ' ', BG: 201})
+		}
+	}
+	return dst
 }
 
 // dumpOnSignal writes the shadow's mask to path on each SIGUSR1.
