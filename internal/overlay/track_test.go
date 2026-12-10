@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -80,5 +81,28 @@ func BenchmarkTrackerFeed(b *testing.B) {
 	b.SetBytes(int64(len(chunk)))
 	for b.Loop() {
 		tr.feed(chunk)
+	}
+}
+
+func TestTrackerPositions(t *testing.T) {
+	tr := newTracker()
+	for _, step := range []struct {
+		out        string
+		lastGround int64
+		syncEnds   []int64
+	}{
+		{"ab\x1b[3", 2, nil},
+		{"1mc\x1b[?2026l", 16, []int64{16}},
+		{"猫"[:1], 16, []int64{16}},
+		{"猫"[1:] + "\x1bc", 21, []int64{16, 21}},
+	} {
+		tr.feed([]byte(step.out))
+		if tr.lastGround != step.lastGround || !slices.Equal(tr.syncEnds, step.syncEnds) {
+			t.Fatalf("after %q: last ground %d, sync ends %v; want %d, %v", step.out, tr.lastGround, tr.syncEnds, step.lastGround, step.syncEnds)
+		}
+	}
+	tr.dropSyncEnds(16)
+	if !slices.Equal(tr.syncEnds, []int64{21}) {
+		t.Fatalf("after dropping to 16: %v", tr.syncEnds)
 	}
 }

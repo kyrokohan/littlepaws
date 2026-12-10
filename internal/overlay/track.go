@@ -15,6 +15,11 @@ type tracker struct {
 	insert      bool // insert mode: a character drawn pushes text right
 	sync        bool // the child's own synchronized update is open
 	cleared     bool // the whole screen was erased or reset; the reader resets it
+
+	pos        int64   // bytes followed so far
+	cur        int64   // the position just after the byte being parsed, for the handlers
+	lastGround int64   // the last position at which the output was between sequences
+	syncEnds   []int64 // positions just after each sequence that may end a synchronized update
 }
 
 func newTracker() *tracker {
@@ -27,13 +32,31 @@ func newTracker() *tracker {
 
 // feed follows b, the next bytes of the child's output.
 func (t *tracker) feed(b []byte) {
-	for i := 0; i < len(b); i++ {
+	for i, c := range b {
+		ground := t.p.State() == parser.GroundState
 		// Printable ASCII on the ground changes nothing tracked here, and is most of the output.
-		if c := b[i]; c >= 0x20 && c < 0x7f && t.p.State() == parser.GroundState {
+		if ground && c >= 0x20 && c < 0x7f {
 			continue
 		}
-		t.p.Advance(b[i])
+		if ground {
+			t.lastGround = t.pos + int64(i)
+		}
+		t.cur = t.pos + int64(i) + 1
+		t.p.Advance(c)
 	}
+	t.pos += int64(len(b))
+	if t.ground() {
+		t.lastGround = t.pos
+	}
+}
+
+// dropSyncEnds forgets the ends at or before pos.
+func (t *tracker) dropSyncEnds(pos int64) {
+	i := 0
+	for i < len(t.syncEnds) && t.syncEnds[i] <= pos {
+		i++
+	}
+	t.syncEnds = t.syncEnds[i:]
 }
 
 // ground reports the output being between sequences and characters, where bytes may be added.
@@ -54,14 +77,16 @@ func (t *tracker) esc(cmd ansi.Cmd) {
 		t.reset()
 		t.sync = false
 		t.cleared = true
+		t.syncEnds = append(t.syncEnds, t.cur)
 	}
 }
 
 func (t *tracker) csi(cmd ansi.Cmd, params ansi.Params) {
 	prefix, inter, final := cmd.Prefix(), cmd.Intermediate(), cmd.Final()
 	switch {
-	case inter == '!' && final == 'p': // DECSTR
+	case inter == '!' && final == 'p': // DECSTR; it may end a synchronized update too
 		t.reset()
+		t.syncEnds = append(t.syncEnds, t.cur)
 	case inter != 0:
 	case prefix == 0 && final == 's' && len(params) == 0: // SCOSC; with parameters it sets margins
 		t.savedCursor = true
@@ -82,6 +107,9 @@ func (t *tracker) csi(cmd ansi.Cmd, params ansi.Params) {
 				t.origin = on
 			case prefix == '?' && mode == 2026:
 				t.sync = on
+				if !on {
+					t.syncEnds = append(t.syncEnds, t.cur)
+				}
 			case prefix == 0 && mode == 4:
 				t.insert = on
 			}

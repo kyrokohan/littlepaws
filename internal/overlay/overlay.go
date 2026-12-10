@@ -5,67 +5,113 @@ package overlay
 import (
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/kyrokohan/littlepaws/internal/screen"
 )
 
-// quiet is how long the child's output must pause before pets are drawn again.
-const quiet = 50 * time.Millisecond
+const (
+	// interval is the least time between frames while pets are on screen: about one refresh.
+	interval = 8 * time.Millisecond
+	// maxQueue is how much of the child's output may wait for the terminal before the child waits.
+	maxQueue = 1 << 20
+)
 
-// Overlay sits in the output path: the child's output passes through it to the terminal and
-// the shadow screen, and pets are drawn when the rules allow. It is safe for use by several
+// Overlay sits in the output path. Write, the pump, plays the child's output onto the shadow and
+// queues it. A writer goroutine, the only thing that writes to the terminal, sends it on in
+// frames: pets put back, the child's bytes, pets drawn again. It is safe for use by several
 // goroutines.
 type Overlay struct {
-	mu      sync.Mutex
-	term    io.Writer
-	shadow  *screen.Screen
-	track   *tracker
-	want    []Cell // what the pets look like now
-	drawn   []Cell // what is on the terminal now
-	lastOut time.Time
-	stale   bool // the shadow may not match the terminal until the next full clear
-	closed  bool
-	now     func() time.Time
-	timer   *time.Timer // nil in tests, which call sync themselves
+	mu     sync.Mutex
+	room   sync.Cond // the queue has room, or the overlay closed
+	term   io.Writer
+	shadow *screen.Screen
+	track  *tracker
+	now    func() time.Time
+
+	queue     []byte    // the child's output not yet sent on
+	tailSince time.Time // when the queue's unfinished sequence began; zero when there is none
+	want      []Cell    // what the pets look like now
+	drawn     []Cell    // what is on the terminal now
+	lastFrame time.Time // when pets were last put back or drawn
+	stale     bool      // the shadow may not match the terminal until the next full clear
+	inSeq     bool      // the bytes sent so far end inside a sequence, so nothing of ours may follow yet
+	closed    bool
+	err       error // the terminal's first write error
+
+	wake  chan struct{} // nudges the writer
+	done  chan struct{} // closed once the writer has sent its last frame
+	buf   []byte        // the frame being built, owned by the writer
+	parts []part        // how buf divides into the child's bytes and ours, for tests
 }
 
-// New returns an overlay writing to term, with shadow fed the same output.
+// part ends at end in the frame and is the child's bytes or ours.
+type part struct {
+	child bool
+	end   int
+}
+
+// New returns an overlay writing to term, with shadow fed the same output. Its first write
+// scrolls the terminal's old screen into scrollback, so the terminal and the blank shadow agree.
 func New(term io.Writer, shadow *screen.Screen) *Overlay {
 	o := newOverlay(term, shadow, time.Now)
-	o.timer = time.AfterFunc(time.Hour, o.sync)
-	o.timer.Stop()
+	_, rows := shadow.Size()
+	start := appendMove(nil, 0, rows-1)
+	start = append(start, strings.Repeat("\n", rows)...)
+	start = append(start, "\x1b[H"...)
+	go o.run(start)
 	return o
 }
 
 func newOverlay(term io.Writer, shadow *screen.Screen, now func() time.Time) *Overlay {
-	// The shadow starts blank, but the terminal still shows what was there before littlepaws.
-	return &Overlay{term: term, shadow: shadow, track: newTracker(), now: now, stale: true}
+	o := &Overlay{
+		term: term, shadow: shadow, track: newTracker(), now: now,
+		wake: make(chan struct{}, 1), done: make(chan struct{}),
+	}
+	o.room.L = &o.mu
+	return o
 }
 
-// Write passes a chunk of the child's output on: pets are erased first, so none scrolls into
-// scrollback, then the terminal gets the chunk, then the shadow.
+// Write is the pump: it plays a chunk of the child's output onto the shadow and queues it,
+// waiting only while the queue is full. The shadow is fed before the bytes are queued, so a frame
+// built from the shadow matches the bytes sent before it.
 func (o *Overlay) Write(p []byte) (int, error) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
-	if err := o.eraseLocked(); err != nil {
-		return 0, err
+	for len(o.queue) >= maxQueue && !o.closed {
+		o.room.Wait()
 	}
-	n, err := o.term.Write(p)
+	if o.closed {
+		o.mu.Unlock()
+		<-o.done
+		return o.term.Write(p)
+	}
+	if o.err != nil {
+		defer o.mu.Unlock()
+		return 0, o.err
+	}
 	o.shadow.Write(p)
+	before := o.track.lastGround
 	o.track.feed(p)
+	switch {
+	case o.track.ground():
+		o.tailSince = time.Time{}
+	case o.tailSince.IsZero() || o.track.lastGround != before:
+		o.tailSince = o.now()
+	}
 	if o.track.cleared {
 		o.track.cleared = false
 		o.stale = false
 	}
-	o.lastOut = o.now()
-	o.wakeLocked(quiet)
-	return n, err
+	o.queue = append(o.queue, p...)
+	o.mu.Unlock()
+	o.kick()
+	return len(p), nil
 }
 
 // Resize follows a new terminal size. The terminal may have reflowed its text, so pets drawn
-// before are forgotten rather than erased, where text may now be, and the shadow is not
+// before are forgotten rather than put back, where text may now be, and the shadow is not
 // trusted again until the next full clear.
 func (o *Overlay) Resize(cols, rows int) {
 	o.mu.Lock()
@@ -81,53 +127,208 @@ func (o *Overlay) Resize(cols, rows int) {
 // Show sets what the pets look like now. They are drawn when the rules allow.
 func (o *Overlay) Show(cells []Cell) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.want = slices.Clone(cells)
-	o.syncLocked()
+	o.mu.Unlock()
+	o.kick()
 }
 
-// Close erases the pets and draws no more.
+// Close sends what is queued, puts the pets back and draws no more. Writes after it pass
+// straight through.
 func (o *Overlay) Close() error {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.closed = true
-	if o.timer != nil {
-		o.timer.Stop()
-	}
-	return o.eraseLocked()
-}
-
-func (o *Overlay) sync() {
+	o.room.Broadcast()
+	o.mu.Unlock()
+	o.kick()
+	<-o.done
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.syncLocked()
+	return o.err
 }
 
-// syncLocked brings the terminal to what the rules allow of the pets, writing nothing when that
-// is already shown.
-func (o *Overlay) syncLocked() {
-	if o.closed {
-		return
+func (o *Overlay) kick() {
+	select {
+	case o.wake <- struct{}{}:
+	default:
 	}
-	if wait := o.lastOut.Add(quiet).Sub(o.now()); wait > 0 {
-		o.wakeLocked(wait)
-		return
+}
+
+// run is the writer: it writes start, then sends frames as they fall due until the overlay closes.
+func (o *Overlay) run(start []byte) {
+	defer close(o.done)
+	o.write(start)
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	for {
+		wrote, next, last := o.step()
+		if last {
+			return
+		}
+		if wrote {
+			continue
+		}
+		if next > 0 {
+			timer.Reset(next)
+		}
+		select {
+		case <-o.wake:
+		case <-timer.C:
+		}
+		timer.Stop()
 	}
-	cells := o.allowedLocked()
-	if slices.Equal(cells, o.drawn) {
-		return
+}
+
+// step writes what is due now. next is how long until more falls due without a nudge, 0 for
+// never; last reports the final frame, after Close.
+func (o *Overlay) step() (wrote bool, next time.Duration, last bool) {
+	o.mu.Lock()
+	b, next, last := o.composeLocked(o.now())
+	o.buf = b
+	o.mu.Unlock()
+	if len(b) == 0 {
+		return false, next, last
 	}
-	o.term.Write(appendFrame(nil, o.drawn, cells))
+	o.write(b)
+	return true, next, last
+}
+
+func (o *Overlay) write(b []byte) {
+	if _, err := o.term.Write(b); err != nil {
+		o.mu.Lock()
+		if o.err == nil {
+			o.err = err
+		}
+		o.mu.Unlock()
+	}
+}
+
+// composeLocked builds the next frame: the pets put back, the child's queued bytes up to where
+// its output was last between sequences, and the pets drawn again, all in one synchronized
+// update. It returns an empty frame when nothing is due, and how long until something is.
+func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, last bool) {
+	b = o.buf[:0]
+	o.parts = o.parts[:0]
+	q := o.queue
+	qs := o.track.pos - int64(len(q))
+	n := len(q)
+	// cut reports that the bytes up to n end between sequences, so pets may be drawn after them.
+	cut := o.track.ground()
+	if !cut && o.track.lastGround >= qs && !o.closed && now.Sub(o.tailSince) < interval {
+		// An unfinished sequence waits for its end, for at most one interval.
+		n = int(o.track.lastGround - qs)
+		cut = true
+	}
+	var cells []Cell
+	if cut && !o.closed {
+		cells = o.allowedLocked()
+	}
+
+	if len(o.drawn) == 0 && len(cells) == 0 {
+		// No pets before or after: the child's bytes go on as they are.
+		b = append(b, q...)
+		o.parts = append(o.parts, part{child: true, end: len(b)})
+		o.consumeLocked(len(q))
+		return b, 0, o.closed
+	}
+	if n == 0 && slices.Equal(cells, o.drawn) {
+		return b, o.tailWaitLocked(now), false
+	}
+	if wait := o.lastFrame.Add(interval).Sub(now); wait > 0 && len(o.drawn) > 0 && !o.closed {
+		return b, wait, false
+	}
+
+	switch {
+	case !cut:
+		// The child's bytes end inside a sequence, where nothing of ours may follow them.
+		b = appendCells(b, o.drawn, nil)
+		o.parts = append(o.parts, part{end: len(b)})
+		b = append(b, q[:n]...)
+		o.parts = append(o.parts, part{child: true, end: len(b)})
+	case o.inSeq:
+		// The child's bytes finish a sequence sent before; pets were off, so none go back.
+		b = o.appendChildLocked(b, q[:n], qs)
+		b = append(b, "\x1b[?2026h"...)
+		b = appendCells(b, nil, cells)
+		b = o.appendSyncEndLocked(b)
+	case n > 0:
+		b = append(b, "\x1b[?2026h"...)
+		b = appendCells(b, o.drawn, nil)
+		o.parts = append(o.parts, part{end: len(b)})
+		b = o.appendChildLocked(b, q[:n], qs)
+		b = appendCells(b, nil, cells)
+		b = o.appendSyncEndLocked(b)
+	default:
+		b = append(b, "\x1b[?2026h"...)
+		b = appendCells(b, o.drawn, cells)
+		b = o.appendSyncEndLocked(b)
+	}
 	o.drawn = cells
+	o.lastFrame = now
+	o.consumeLocked(n)
+	return b, o.tailWaitLocked(now), o.closed
 }
 
-// allowedLocked is the part of the pets that may be drawn now, by rules 1, 4 and 5.
+// appendChildLocked appends the child's bytes, which start at position qs of its output, and
+// opens our synchronized update again after each sequence of the child's that may end it.
+func (o *Overlay) appendChildLocked(b, child []byte, qs int64) []byte {
+	from := 0
+	for _, e := range o.track.syncEnds {
+		i := int(e - qs)
+		if i <= from || i > len(child) {
+			continue
+		}
+		b = append(b, child[from:i]...)
+		o.parts = append(o.parts, part{child: true, end: len(b)})
+		b = append(b, "\x1b[?2026h"...)
+		o.parts = append(o.parts, part{end: len(b)})
+		from = i
+	}
+	b = append(b, child[from:]...)
+	o.parts = append(o.parts, part{child: true, end: len(b)})
+	return b
+}
+
+// appendSyncEndLocked ends our synchronized update, unless the child's own is open: ours never
+// ends theirs.
+func (o *Overlay) appendSyncEndLocked(b []byte) []byte {
+	if !o.track.sync {
+		b = append(b, "\x1b[?2026l"...)
+	}
+	o.parts = append(o.parts, part{end: len(b)})
+	return b
+}
+
+// consumeLocked drops the first n queued bytes, which have been sent.
+func (o *Overlay) consumeLocked(n int) {
+	if n > 0 {
+		o.inSeq = o.track.pos-int64(len(o.queue)-n) != o.track.lastGround
+	}
+	o.queue = append(o.queue[:0], o.queue[n:]...)
+	o.track.dropSyncEnds(o.track.pos - int64(len(o.queue)))
+	o.room.Broadcast()
+}
+
+// tailWaitLocked is how long the queue's unfinished sequence may still wait, 0 when there is none.
+func (o *Overlay) tailWaitLocked(now time.Time) time.Duration {
+	if len(o.queue) == 0 {
+		return 0
+	}
+	return max(o.tailSince.Add(interval).Sub(now), time.Nanosecond)
+}
+
+// allowedLocked is the part of the pets that may be drawn after the bytes sent so far. It reads
+// the shadow, which has also seen any unfinished sequence held back, and such a tail changes
+// nothing in its grid.
+// shortcut: a control character inside a held sequence, such as a line feed, does move the
+// shadow's cursor early; output that does that is malformed and rare.
 func (o *Overlay) allowedLocked() []Cell {
 	cols, rows := o.shadow.Size()
 	cx, cy := o.shadow.Cursor()
 	t := o.track
-	if o.stale || !t.ground() || t.savedCursor || t.origin || t.insert || t.sync ||
-		t.regionSet(rows) || o.shadow.AltScreen() || cx >= cols-1 {
+	// A cursor at the right edge may be waiting to wrap, which a restore can lose. After a wide
+	// character there, cvt reports it one column short of the last.
+	if o.stale || t.savedCursor || t.origin || t.insert || t.regionSet(rows) ||
+		o.shadow.AltScreen() || cx >= cols-2 {
 		return nil
 	}
 	var cells []Cell
@@ -150,22 +351,4 @@ func (o *Overlay) allowedLocked() []Cell {
 		}
 	}
 	return cells
-}
-
-// eraseLocked takes the pets off the terminal. Pets are drawn only between sequences, and any
-// output erases them first, so the output is still between sequences here.
-func (o *Overlay) eraseLocked() error {
-	if len(o.drawn) == 0 {
-		return nil
-	}
-	_, err := o.term.Write(appendFrame(nil, o.drawn, nil))
-	o.drawn = nil
-	return err
-}
-
-// wakeLocked syncs again after d.
-func (o *Overlay) wakeLocked(d time.Duration) {
-	if o.timer != nil {
-		o.timer.Reset(d)
-	}
 }

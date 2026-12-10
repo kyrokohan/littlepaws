@@ -13,31 +13,30 @@ Text is ground. When the text under the pet goes away, after `clear` for example
 
 ## Injection rules
 
-`internal/overlay` owns these. No other package writes to the terminal.
+`internal/overlay` owns these. Its writer goroutine is the only thing that writes to the terminal. The pump plays the child's output onto the shadow and queues it; the writer sends it on in frames.
 
-1. Inject only when the child's output is at ground state, never inside an unfinished escape sequence or UTF-8 character.
-2. Erase every pet before forwarding any child byte, so a scroll never carries pet cells into scrollback.
-3. One frame is: synchronized update begin, `ESC 7` (save cursor), move, draw, `ESC 8` (restore), end. The terminal restores the cursor and colours itself, so a wrong shadow cannot misplace the user's cursor.
-4. The cells renderer draws only into cells the shadow says are blank with the default background. It erases by writing spaces. Where a sprite and text overlap, the text wins.
-5. Draw nothing when any of these holds:
+1. Inject only where the child's output is between sequences, never inside an unfinished escape sequence or UTF-8 character. A frame ends at the last such point. An unfinished sequence waits for its end, for at most one frame interval, and then goes on with the pets put back.
+2. Put every pet back before passing on any child byte, so a scroll never carries pet cells into scrollback.
+3. One frame is: synchronized update begin, `ESC 7` (save cursor), put back, `ESC 8` (restore), the child's bytes untouched, `ESC 7`, draw, `ESC 8`, end. The terminal restores the cursor and colours itself, so a wrong shadow cannot misplace the user's cursor. Ours never ends the child's own synchronized update: while the child's is open no end is sent, and when the child ends one inside a frame, ours begins again.
+4. The cells renderer draws only into cells the shadow says are blank with the default background. It puts them back by writing spaces. Where a sprite and text overlap, the text wins.
+5. While pets show, at most one frame goes out per about 8 ms, and the first output after a pause goes out at once. With no pets, the child's bytes go on as they are.
+6. Draw nothing when any of these holds:
    - the alternate screen is on;
    - the child has its own saved cursor outstanding;
    - a scroll region, origin mode or insert mode is set;
-   - the child's own synchronized update is open;
-   - the cursor is in the last column;
-   - output arrived in the last ~50 ms;
+   - the cursor is at the right edge, where it may be waiting to wrap;
    - the row holds anything but ASCII, since wide, combining and ambiguous-width characters are where the shadow and the terminal disagree;
-   - the screen has not been fully cleared since littlepaws started or the window was resized. Re-syncing without a clear comes with #8.
-6. A pet that is not moving writes zero bytes.
+   - the window was resized and the screen has not been fully cleared since. Re-syncing without a clear comes with #8.
+7. A pet that is not moving, with no output, writes zero bytes.
 
-Pets never use the last column, where a character leaves the cursor waiting to wrap.
+Pets never use the last column, where a character leaves the cursor waiting to wrap. At start, littlepaws scrolls the terminal's old screen into scrollback, so the terminal and the blank shadow agree.
 
 ## Extension points
 
 | Boundary | What it keeps cheap |
 |---|---|
 | `screen.Screen`: only `internal/screen` imports the emulator. Pet code sees a read-only `Terrain` and events that carry no text. | Swapping the emulator; new screen queries |
-| `overlay.Renderer`: draw placements, erase them. The overlay enforces rules 1, 2, 3, 5 and 6 for every renderer. | Other renderers, such as kitty graphics |
+| `overlay.Renderer`: draw placements, erase them. The overlay enforces rules 1, 2, 3, 5, 6 and 7 for every renderer. | Other renderers, such as kitty graphics |
 | `skin.Skin`: size, feet anchor, an animation per pose, colour variants. Frames are pixels; the renderer makes cells. | More pets and colours, shipped in this repo |
 | The brain is a pure step: elapsed time and `Senses` in, pose and motion out. | New behaviours, moods and reactions |
 | Pets are a list of plain data, never a singleton. | More than one pet |
