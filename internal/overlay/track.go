@@ -6,15 +6,23 @@ import (
 )
 
 // tracker follows the child's output for the states in which drawing between its writes is
-// unsafe: inside a sequence, and modes that a cursor save and restore does not undo.
+// unsafe: inside a sequence, modes that a cursor save and restore does not undo, and screens the
+// shadow may have wrong (rule 6 in docs/DESIGN.md).
 type tracker struct {
-	p           *ansi.Parser
-	savedCursor bool // the child saved the cursor and has not restored it
-	top, bottom int  // the child's scroll region, 1-based; 0 for the screen's edge
-	origin      bool // origin mode: positions count from the scroll region
-	insert      bool // insert mode: a character drawn pushes text right
-	sync        bool // the child's own synchronized update is open
-	cleared     bool // the whole screen was erased or reset; the reader resets it
+	p      *ansi.Parser
+	alt    bool    // the alternate screen is on
+	saved  [2]bool // per screen, main then alternate: the child saved the cursor and has not restored it
+	lost   [2]bool // per screen: the shadow may not match it until it is fully cleared
+	origin bool    // origin mode: positions count from the scroll region
+	insert bool    // insert mode: a character drawn pushes text right
+	g0     bool    // G0 is not ASCII, as for line drawing
+	shift  bool    // shifted out to G1
+	link   bool    // a hyperlink is open
+	old47  bool    // the old screen switch ?47, which cvt does not follow, is on
+	sync   bool    // the child's own synchronized update is open
+
+	semis  int  // semicolons so far in the string sequence being parsed
+	oscURI bool // the string sequence has bytes after its second semicolon: an OSC 8 with a URI
 
 	pos        int64   // bytes followed so far
 	cur        int64   // the position just after the byte being parsed, for the handlers
@@ -24,23 +32,46 @@ type tracker struct {
 
 func newTracker() *tracker {
 	t := &tracker{p: ansi.NewParser()}
-	// String payloads, such as window titles, are never read.
-	t.p.SetDataSize(1)
-	t.p.SetHandler(ansi.Handler{HandleEsc: t.esc, HandleCsi: t.csi})
+	// Two bytes of a string's payload tell OSC 8 from OSC 80; the rest is never read.
+	t.p.SetDataSize(2)
+	t.p.SetHandler(ansi.Handler{HandleEsc: t.esc, HandleCsi: t.csi, Execute: t.execute, HandleOsc: t.osc})
 	return t
 }
 
+// stops are the bytes on the ground that the tracker must see: ESC, SO, SI and all but ASCII.
+// Any other ASCII there changes nothing tracked here, and is most of the output: control
+// characters there never leave the ground.
+var stops = func() (s [256]bool) {
+	for c := 0x7f; c < 256; c++ {
+		s[c] = true
+	}
+	s[0x1b], s[ansi.SO], s[ansi.SI] = true, true, true
+	return s
+}()
+
 // feed follows b, the next bytes of the child's output.
 func (t *tracker) feed(b []byte) {
-	for i, c := range b {
-		ground := t.p.State() == parser.GroundState
-		// ASCII on the ground other than ESC changes nothing tracked here, and is most of the
-		// output: control characters there never leave the ground.
-		if ground && c < 0x7f && c != 0x1b {
-			continue
+	for i := 0; i < len(b); i++ {
+		state := t.p.State()
+		if state == parser.GroundState {
+			for i < len(b) && !stops[b[i]] {
+				i++
+			}
+			if i == len(b) {
+				break
+			}
 		}
-		if ground {
+		c := b[i]
+		switch {
+		case state == parser.GroundState:
 			t.lastGround = t.pos + int64(i)
+			t.semis, t.oscURI = 0, false
+		case state != parser.OscStringState:
+			t.semis, t.oscURI = 0, false
+		case c == ';':
+			t.semis++
+		case c >= 0x20 && t.semis >= 2:
+			t.oscURI = true
 		}
 		t.cur = t.pos + int64(i) + 1
 		t.p.Advance(c)
@@ -65,19 +96,67 @@ func (t *tracker) ground() bool {
 	return t.p.State() == parser.GroundState
 }
 
+// screen is the active screen's index: 0 main, 1 alternate.
+func (t *tracker) screen() int {
+	if t.alt {
+		return 1
+	}
+	return 0
+}
+
+// unsafe reports a state in which nothing new may be drawn.
+func (t *tracker) unsafe() bool {
+	s := t.screen()
+	return t.saved[s] || t.lost[s] || t.origin || t.insert || t.g0 || t.shift || t.link || t.old47
+}
+
+func (t *tracker) execute(c byte) {
+	switch c {
+	case ansi.SO:
+		// cvt does not follow SO (its handler sits among the C1 controls).
+		t.shift = true
+		t.lost[t.screen()] = true
+	case ansi.SI:
+		// tmux's sgr0 ends in SI, so only SI after SO loses the screen.
+		if t.shift {
+			t.lost[t.screen()] = true
+		}
+		t.shift = false
+	}
+}
+
+func (t *tracker) osc(cmd int, _ []byte) {
+	if cmd == 8 {
+		t.link = t.oscURI
+	}
+}
+
 func (t *tracker) esc(cmd ansi.Cmd) {
-	if cmd.Intermediate() != 0 {
+	s := t.screen()
+	switch cmd.Intermediate() {
+	case '(':
+		// shortcut: G1 to G3, locking shifts 2 and 3 and single shifts are not followed.
+		t.g0 = cmd.Final() != 'B'
+		if cmd.Final() == 'A' {
+			// cvt maps the UK set's $ rather than its #.
+			t.lost[s] = true
+		}
+		return
+	case 0:
+	default:
 		return
 	}
 	switch cmd.Final() {
 	case '7': // DECSC
-		t.savedCursor = true
+		t.saved[s] = true
 	case '8': // DECRC
-		t.savedCursor = false
-	case 'c': // RIS
-		t.reset()
-		t.sync = false
-		t.cleared = true
+		t.saved[s] = false
+	case 'E': // NEL, which cvt does not follow
+		t.lost[s] = true
+	case 'c': // RIS: the terminal and the shadow start again, and it may end a synchronized update
+		t.softReset()
+		t.alt, t.saved, t.lost = false, [2]bool{}, [2]bool{}
+		t.link, t.old47, t.sync = false, false, false
 		t.syncEnds = append(t.syncEnds, t.cur)
 	}
 }
@@ -85,20 +164,19 @@ func (t *tracker) esc(cmd ansi.Cmd) {
 func (t *tracker) csi(cmd ansi.Cmd, params ansi.Params) {
 	prefix, inter, final := cmd.Prefix(), cmd.Intermediate(), cmd.Final()
 	switch {
-	case inter == '!' && final == 'p': // DECSTR; it may end a synchronized update too
-		t.reset()
+	case inter == '!' && final == 'p': // DECSTR, which cvt does not follow; it may end a synchronized update too
+		t.softReset()
+		t.lost[t.screen()] = true
 		t.syncEnds = append(t.syncEnds, t.cur)
 	case inter != 0:
-	case prefix == 0 && final == 's' && len(params) == 0: // SCOSC; with parameters it sets margins
-		t.savedCursor = true
+	// shortcut: CSI s with parameters sets margins and is never taken for a save.
+	case prefix == 0 && final == 's' && len(params) == 0: // SCOSC
+		t.saved[t.screen()] = true
 	case prefix == 0 && final == 'u' && len(params) == 0: // SCORC; with a prefix it is the kitty keyboard protocol
-		t.savedCursor = false
-	case prefix == 0 && final == 'r': // DECSTBM
-		t.top, _, _ = params.Param(0, 0)
-		t.bottom, _, _ = params.Param(1, 0)
+		t.saved[t.screen()] = false
 	case prefix == 0 && final == 'J':
 		if n, _, _ := params.Param(0, 0); n == 2 {
-			t.cleared = true
+			t.lost[t.screen()] = false
 		}
 	case final == 'h' || final == 'l':
 		on := final == 'h'
@@ -111,20 +189,36 @@ func (t *tracker) csi(cmd ansi.Cmd, params ansi.Params) {
 				if !on {
 					t.syncEnds = append(t.syncEnds, t.cur)
 				}
+			case prefix == '?' && (mode == 1047 || mode == 1049):
+				if mode == 1049 {
+					// The cursor is saved on the main screen, which it leaves.
+					t.saved[0] = on
+				}
+				t.alt = on
+				if on {
+					// Entered, the alternate screen is blank in the terminal and the shadow.
+					t.lost[1] = false
+				}
+			case prefix == '?' && mode == 1048:
+				t.saved[t.screen()] = on
+			case prefix == '?' && mode == 47:
+				t.old47 = on
+				if on {
+					t.lost = [2]bool{true, true}
+				}
 			case prefix == 0 && mode == 4:
+				// cvt stores insert mode but never applies it.
+				if t.insert != on {
+					t.lost[t.screen()] = true
+				}
 				t.insert = on
 			}
 		})
 	}
 }
 
-// reset is what a soft reset clears.
-func (t *tracker) reset() {
-	t.savedCursor, t.origin, t.insert = false, false, false
-	t.top, t.bottom = 0, 0
-}
-
-// regionSet reports a scroll region narrower than a screen of the given rows.
-func (t *tracker) regionSet(rows int) bool {
-	return t.top > 1 || (t.bottom != 0 && t.bottom < rows)
+// softReset is what a soft reset clears.
+func (t *tracker) softReset() {
+	t.saved[t.screen()] = false
+	t.origin, t.insert, t.g0, t.shift = false, false, false, false
 }

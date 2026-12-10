@@ -35,13 +35,36 @@ type rig struct {
 }
 
 func newRig(t *testing.T, cols, rows int) *rig {
-	r := &rig{t: t, now: time.Unix(1_000_000, 0), ref: cvt.NewEmulator(cols, rows), got: cvt.NewEmulator(cols, rows), child: newTracker()}
+	r := &rig{t: t, now: time.Unix(1_000_000, 0), ref: likeShadow(cvt.NewEmulator(cols, rows)), got: likeShadow(cvt.NewEmulator(cols, rows)), child: newTracker()}
 	go io.Copy(io.Discard, r.ref)
 	go io.Copy(io.Discard, r.got)
 	shadow := screen.New(cols, rows)
 	t.Cleanup(func() { r.ref.Close(); r.got.Close(); shadow.Close() })
 	r.ov = newOverlay(rigTerm{r}, shadow, func() time.Time { return r.now })
 	return r
+}
+
+// likeShadow teaches e what the shadow adds to cvt (internal/screen: CSI u, and no wrap left
+// waiting on leaving the alternate screen), so that e and the shadow agree.
+func likeShadow(e *cvt.Emulator) *cvt.Emulator {
+	e.RegisterCsiHandler('u', func(p ansi.Params) bool {
+		if len(p) != 0 {
+			return false
+		}
+		e.Write([]byte("\x1b8"))
+		return true
+	})
+	e.RegisterCsiHandler(ansi.Command('?', 0, 'l'), func(p ansi.Params) bool {
+		if e.IsAltScreen() {
+			p.ForEach(0, func(_, mode int, _ bool) {
+				if mode == 1049 || mode == 1047 {
+					e.Write([]byte("\r"))
+				}
+			})
+		}
+		return false
+	})
+	return e
 }
 
 // rigTerm is the terminal the overlay writes to.
@@ -61,6 +84,9 @@ func (w rigTerm) Write(p []byte) (int, error) {
 			r.ref.Write(seg)
 			r.child.feed(seg)
 			r.written = append(r.written, seg...)
+			if r.child.alt != r.ref.IsAltScreen() {
+				r.t.Fatalf("the tracker has the alternate screen %t, the terminal %t", r.child.alt, r.ref.IsAltScreen())
+			}
 		} else if len(seg) > 0 {
 			if !r.child.ground() {
 				r.t.Errorf("bytes of ours inside a sequence: %q", seg)
@@ -139,7 +165,8 @@ func (r *rig) sameScreens() {
 	for y := range r.ref.Height() {
 		for x := range r.ref.Width() {
 			rc, gc := r.ref.CellAt(x, y), r.got.CellAt(x, y)
-			if blank(rc) != blank(gc) || (!blank(rc) && (rc.Content != gc.Content || rc.Width != gc.Width || !rc.Style.Equal(&gc.Style))) {
+			if blank(rc) != blank(gc) || rc.Link != gc.Link ||
+				(!blank(rc) && (rc.Content != gc.Content || rc.Width != gc.Width || !rc.Style.Equal(&gc.Style))) {
 				r.t.Fatalf("cell %d,%d: ref %+v, got %+v\nref:\n%s\ngot:\n%s", x, y, *rc, *gc, r.ref.String(), r.got.String())
 			}
 		}
@@ -314,14 +341,20 @@ func TestChildSync(t *testing.T) {
 }
 
 func TestUnsafeStates(t *testing.T) {
-	for _, tc := range []struct{ name, out string }{
-		{"saved cursor", "\x1b7"},
-		{"scroll region", "\x1b[2;3r"},
-		{"origin mode", "\x1b[?6h"},
-		{"insert mode", "\x1b[4h"},
-		{"alternate screen", "\x1b[?1049h"},
-		{"cursor in the last column", "\x1b[1;20H"},
-		{"wrap waiting after a wide character", "\x1b[1;19H猫"},
+	for _, tc := range []struct{ name, out, end string }{
+		{"saved cursor", "\x1b7", "\x1b8"},
+		{"saved cursor, SCO", "\x1b[s", "\x1b[u"},
+		{"saved cursor, ?1048", "\x1b[?1048h", "\x1b[?1048l"},
+		{"origin mode", "\x1b[?6h", "\x1b[?6l"},
+		{"insert mode", "\x1b[4h", "\x1b[4l" + clear},
+		{"line drawing", "\x1b(0", "\x1b(B"},
+		{"shift out", "\x0e", "\x0f" + clear},
+		{"open link", "\x1b]8;;http://x\x07", "\x1b]8;;\x07"},
+		{"cursor in the last column", "\x1b[1;20H", "\x1b[1;1H"},
+		{"wrap waiting after a wide character", "\x1b[1;19H猫", "\r\n"},
+		{"next line", "\x1bE", clear},
+		{"soft reset", "\x1b[!p", clear},
+		{"old screen switch", "\x1b[?47h", "\x1b[?47l" + clear},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, 20, 6)
@@ -332,13 +365,38 @@ func TestUnsafeStates(t *testing.T) {
 			if r.frames != 0 {
 				t.Fatal("drew")
 			}
+			r.outs(tc.end)
+			r.wait()
+			r.step()
+			if !r.shows(10, 2) {
+				t.Fatal("did not draw once it ended")
+			}
+			r.close()
 		})
 	}
 }
 
-func TestTextWins(t *testing.T) {
+// Scroll regions and the alternate screen no longer keep pets off.
+func TestDrawsInRegionsAndFullScreen(t *testing.T) {
+	for _, out := range []string{"\x1b[2;4r", "\x1b[?1049h", "\x1b[?1049h\x1b[2;4r\x1b[3;1Hvim"} {
+		r := newRig(t, 20, 6)
+		r.outs(clear + "$ " + out)
+		r.step()
+		r.ov.Show(block(10, 2))
+		r.step()
+		if !r.shows(10, 2) {
+			t.Fatalf("after %q: did not draw", out)
+		}
+		r.wait()
+		r.outs("\x1bM\x1b[S\x1b[L\x1b[M\x1b[@\x1b[Px\r\n\r\n\r\n")
+		r.step()
+		r.close()
+	}
+}
+
+func TestCoversTextAndPutsItBack(t *testing.T) {
 	r := newRig(t, 20, 6)
-	r.outs(clear + "abcdef")
+	r.outs(clear + "\x1b[1;31;44mab\x1b]8;;http://x\x07cd\x1b]8;;\x07\x1b[m\x1b[4;58;5;9mef\x1b[m")
 	r.step()
 	var cells []Cell
 	for x := range 9 {
@@ -347,27 +405,109 @@ func TestTextWins(t *testing.T) {
 	r.ov.Show(cells)
 	r.step()
 	for x := range 9 {
-		// Text at 0 to 5, the cursor at 6; 7 and 8 are free.
-		if want := x >= 7; r.shows(x, 0) != want {
+		// The cursor is at 6.
+		if want := x != 6; r.shows(x, 0) != want {
 			t.Errorf("column %d shown %t, want %t", x, r.shows(x, 0), want)
 		}
 	}
-	if r.got.CellAt(3, 0).Content != "d" {
-		t.Fatal("text was drawn over")
+	r.wait()
+	r.outs("\r\n$ ")
+	r.step()
+	r.close()
+}
+
+func TestUnsureCellsAreLeftAlone(t *testing.T) {
+	r := newRig(t, 20, 6)
+	r.outs(clear + "a\U0001F44Db\r\n猫x\r\n")
+	r.step()
+	r.ov.Show(append(block(0, 0), append(block(4, 0), block(1, 1)...)...))
+	r.step()
+	if !r.shows(0, 0) || r.shows(1, 0) || r.shows(4, 0) || r.shows(5, 0) {
+		t.Error("drew on or right of an emoji")
+	}
+	if !r.shows(1, 1) || !r.shows(2, 1) {
+		t.Error("did not draw over a wide character and the text after it")
+	}
+	r.wait()
+	r.outs("$ ")
+	r.step()
+	r.close()
+}
+
+// Covering either half of a wide character puts the whole character back.
+func TestWideCharacterPutBackWhole(t *testing.T) {
+	for x := range 2 {
+		r := newRig(t, 20, 6)
+		r.outs(clear + "猫猫\r\n")
+		r.step()
+		r.ov.Show([]Cell{{X: x, Y: 0, Glyph: ' ', BG: 201}})
+		r.step()
+		if !r.shows(x, 0) {
+			t.Fatalf("half %d: did not draw", x)
+		}
+		r.wait()
+		r.outs("$ ")
+		r.step()
+		r.close()
+		if c := r.got.CellAt(0, 0); c.Content != "猫" {
+			t.Fatalf("half %d: the character came back as %q", x, c.Content)
+		}
 	}
 }
 
-func TestRowsWithWideCharactersAreLeftAlone(t *testing.T) {
-	r := newRig(t, 20, 6)
-	r.outs(clear + "猫\r\n\r\n")
+func TestAlternateScreenLeavesMainClean(t *testing.T) {
+	r := shown(t, 10, 2)
+	r.outs("\x1b[?1049h\x1b[H\x1b[2Jfull screen")
 	r.step()
-	r.ov.Show(append(block(10, 0), block(10, 1)...))
+	r.wait()
 	r.step()
-	if r.shows(10, 0) {
-		t.Error("drew on a row with a wide character")
+	if !r.shows(10, 2) {
+		t.Fatal("did not draw on the alternate screen")
 	}
-	if !r.shows(10, 1) {
-		t.Error("did not draw on a plain row")
+	r.outs("\x1b[?1049l")
+	r.step()
+	r.close()
+}
+
+// A repeat repeats the child's character, not a pet's.
+func TestRepeat(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		then, last string
+		hide       bool
+	}{
+		{"after a frame", "", "\x1b[3b", false},
+		{"after the pets left with no output", "", "\x1b[3b", true},
+		{"split from its final byte", "\x1b[3", "b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, 20, 6)
+			r.ov.Show(block(10, 3))
+			r.outs(clear + "ab")
+			r.step()
+			if !r.shows(10, 3) {
+				t.Fatal("did not draw")
+			}
+			if tc.hide {
+				r.ov.Show(nil)
+				r.wait()
+				r.step()
+			}
+			if tc.then != "" {
+				r.wait()
+				r.outs(tc.then)
+				r.step()
+				r.wait()
+				r.step()
+			}
+			r.wait()
+			r.outs(tc.last)
+			r.step()
+			r.close()
+			if got := r.got.CellAt(4, 0).Content; got != "b" {
+				t.Fatalf("the repeat wrote %q", got)
+			}
+		})
 	}
 }
 
@@ -473,9 +613,21 @@ func (s *source) next() int {
 	return int(b)
 }
 
+// session is what the fuzz knows of the session so far, so that it restores only a cursor saved
+// and leaves only the screen it entered, as programs do. A restore with nothing saved since a pet
+// drew is a known limit (docs/DESIGN.md).
+type session struct {
+	tr    *tracker // the overlay's, which has seen everything pumped
+	enter string   // the mode the alternate screen was entered with
+	// whole asks for the token to be pumped in one write. cvt ends a character cluster at the end
+	// of each write, which terminals do not, so the references would split one the shadow joins
+	// and lay out the rest of its row otherwise, which a later overwrite can bring into view.
+	whole bool
+}
+
 // token is a piece of what shells and programs write, picked by s.
-func token(s *source, cols, rows int) string {
-	switch s.next() % 25 {
+func token(s *source, cols, rows int, ses *session) string {
+	switch s.next() % 42 {
 	case 0:
 		return "hello world"[:1+s.next()%11]
 	case 1:
@@ -497,6 +649,9 @@ func token(s *source, cols, rows int) string {
 	case 9:
 		return "\x1b[r"
 	case 10:
+		if ses.tr.alt {
+			return "\x1b[?" + ses.enter + "l"
+		}
 		return "\x1b[?1049hfull screen\x1b[2J\x1b[?1049l"
 	case 11:
 		return "\x1b]0;title\x07"
@@ -529,6 +684,49 @@ func token(s *source, cols, rows int) string {
 			fmt.Fprintf(&b, "\x1b[3%dmline %d\x1b[0m\r\n", i%8, i)
 		}
 		return b.String()
+	case 25:
+		return "\x1b[1;4:3;38;5;208;48;2;10;20;30;58;2;1;2;3mstyled\x1b[m"
+	case 26:
+		return "\x1b[3;9;53;95mx\x1b[m"
+	case 27:
+		return "\x1b]8;;http://a\x07link\x1b]8;;\x07"
+	case 28:
+		return "\x1b]8;id=7;http://b\x07open "
+	case 29:
+		return "\x1b]8;;\x07"
+	case 30:
+		return "\u6f22\u5b57\u304b\u306a\ud55c\uae00"
+	case 31:
+		ses.whole = true
+		return "\r\n\U0001F44D ok\r\n"
+	case 32:
+		ses.whole = true
+		return "\r\n\U0001F468\u200d\U0001F469\u200d\U0001F467 hi\r\n"
+	case 33:
+		ses.whole = true
+		return "e\u0301"
+	case 34:
+		return "\x1b(0lqqk\x1b(B"
+	case 35:
+		return "\x0e"
+	case 36:
+		return "\x0f"
+	case 37:
+		return []string{"\x1bM", "\x1b[S", "\x1b[L", "\x1b[M", "\x1b[@", "\x1b[P"}[s.next()%6]
+	case 38:
+		// On a line of its own: after a blank or unsure cell a repeat copies a pet, a known limit.
+		return "\r\nab\x1b[3b"
+	case 39:
+		if ses.tr.saved[ses.tr.screen()] {
+			return []string{"\x1b8", "\x1b[u", "\x1b[?1048l"}[s.next()%3]
+		}
+		return []string{"\x1b7", "\x1b[s", "\x1b[?1048h"}[s.next()%3]
+	case 40:
+		if ses.tr.alt {
+			return "\x1b[?" + ses.enter + "l"
+		}
+		ses.enter = []string{"1049", "1047"}[s.next()%2]
+		return "\x1b[?" + ses.enter + "h"
 	default:
 		return "\x1b[2K\r$ "
 	}
@@ -542,10 +740,14 @@ func transparency(t *testing.T, data []byte) {
 	const cols, rows = 20, 6
 	r := newRig(t, cols, rows)
 	s := source(data)
+	ses := &session{tr: r.ov.track}
 	for len(s) > 0 {
-		tok := []byte(token(&s, cols, rows))
+		tok := []byte(token(&s, cols, rows, ses))
 		for len(tok) > 0 {
 			n := 1 + s.next()%len(tok)
+			if ses.whole {
+				n, ses.whole = len(tok), false
+			}
 			r.out(tok[:n])
 			tok = tok[n:]
 			switch s.next() % 4 {
