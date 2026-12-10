@@ -43,10 +43,27 @@ type Overlay struct {
 	closed    bool
 	err       error // the terminal's first write error
 
+	// Rule 8: where the terminal's cursor is, asked so that a terminal that changed its screen by
+	// itself (Cmd+K) is followed.
+	asked   func(ours bool) // tells the key filter a request is about to reach the terminal; nil: never ask
+	open    bool            // our request has had no answer yet
+	expect  expectation     // what the answer should say
+	gen     uint64          // counts writes, frames and resizes: an answer that crossed one is dropped
+	touched []bool          // per cell: a pet drew there, or a put-back may have, since the last matching answer
+	repair  bool            // the terminal cleared to the cursor: the next frame is due now
+
 	wake  chan struct{} // nudges the writer
 	done  chan struct{} // closed once the writer has sent its last frame
 	buf   []byte        // the frame being built, owned by the writer
 	parts []part        // how buf divides into the child's bytes and ours, for tests
+}
+
+// expectation is what the terminal should answer to our request: the shadow's cursor when it
+// was asked, and gen then.
+type expectation struct {
+	x, y  int
+	colOK bool // the cursor's row is sure up to the cursor, so its column is comparable
+	gen   uint64
 }
 
 // part ends at end in the frame and is the child's bytes or ours.
@@ -95,6 +112,7 @@ func (o *Overlay) Write(p []byte) (int, error) {
 	}
 	o.shadow.Write(p)
 	o.lastIn = o.now()
+	o.gen++
 	before := o.track.lastGround
 	o.track.feed(p)
 	switch {
@@ -121,6 +139,99 @@ func (o *Overlay) Resize(cols, rows int) {
 	o.shadow.Resize(cols, rows)
 	o.drawn, o.under, o.repeat = nil, o.under[:0], o.repeat[:0]
 	o.track.lost = [2]bool{true, true}
+	o.gen++
+	o.touched, o.repair = nil, false
+}
+
+// Ask has each frame that draws pets end with a cursor position request when rule 8 allows,
+// calling asked first for each request that reaches the terminal, the child's and ours, in order.
+func (o *Overlay) Ask(asked func(ours bool)) {
+	o.mu.Lock()
+	o.asked = asked
+	o.mu.Unlock()
+}
+
+// CursorAt is the terminal's answer to our request: its cursor's column and row. Compared with
+// what the shadow had when it was asked, it tells whether the terminal cleared to the cursor.
+func (o *Overlay) CursorAt(x, y int) {
+	o.mu.Lock()
+	due := o.cursorAtLocked(x, y)
+	o.mu.Unlock()
+	if due {
+		o.kick()
+	}
+}
+
+// cursorAtLocked acts on an answer, and reports a repair frame due.
+func (o *Overlay) cursorAtLocked(x, y int) bool {
+	if !o.open {
+		return false
+	}
+	o.open = false
+	e := o.expect
+	if e.gen != o.gen || o.closed {
+		// Output, a frame or a resize came between: the next frame that may ask does.
+		return false
+	}
+	switch {
+	case y == e.y:
+		// A column alone may differ by a disputed width on this row, which stays on this row.
+		cols, rows := o.shadow.Size()
+		o.touched = o.touched[:0]
+		for _, c := range o.drawn {
+			o.touchLocked(c.X, c.Y, cols, rows)
+		}
+		o.touchLocked(e.x-1, e.y, cols, rows)
+		return false
+	case y == 0 && e.y > 0 && (x == e.x || !e.colOK) && o.shadow.CursorLineToTop():
+		// Nothing is above the terminal's cursor: it deleted the rows above it, as Cmd+K does
+		// in Ghostty, and the shadow has just done the same.
+		o.rebuildLocked(e.y)
+		return true
+	default:
+		// The shadow is wrong in a way not known: as after a resize.
+		o.track.lost[o.track.screen()] = true
+		o.drawn, o.under, o.repeat = nil, o.under[:0], o.repeat[:0]
+		o.touched = o.touched[:0]
+		return false
+	}
+}
+
+// rebuildLocked makes the next put-back write the shadow's text, after it dropped d rows, into
+// every touched cell and the cell d rows above it, where the terminal moved what was there. What
+// put back the pets before was taken from the shadow before the shift.
+func (o *Overlay) rebuildLocked(d int) {
+	cols, _ := o.shadow.Size()
+	o.under, o.repeat = o.under[:0], o.repeat[:0]
+	for i, t := range o.touched {
+		if !t {
+			continue
+		}
+		x, y := i%cols, i/cols
+		o.under = o.appendSureLocked(o.under, x, y)
+		if y >= d {
+			o.under = o.appendSureLocked(o.under, x, y-d)
+		}
+	}
+	o.repair = true
+}
+
+// appendSureLocked appends what puts the cell at x, y back, unless the shadow is unsure of it.
+func (o *Overlay) appendSureLocked(b []byte, x, y int) []byte {
+	if o.shadow.At(x, y) == screen.Unsure {
+		return b
+	}
+	return o.shadow.AppendRestore(b, x, y)
+}
+
+// touchLocked marks the cell at x, y touched, sizing the marks to the screen first.
+func (o *Overlay) touchLocked(x, y, cols, rows int) {
+	if len(o.touched) != cols*rows {
+		o.touched = make([]bool, cols*rows)
+	}
+	if x >= 0 && y >= 0 && x < cols && y < rows {
+		o.touched[y*cols+x] = true
+	}
 }
 
 // Show sets what the pets look like now. They are drawn when the rules allow.
@@ -234,7 +345,7 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 		cut = true
 	}
 	// Before the shadow is read, so that output between frames reaches it in one batch.
-	if wait := o.lastFrame.Add(interval).Sub(now); wait > 0 && len(o.drawn) > 0 && !o.closed {
+	if wait := o.lastFrame.Add(interval).Sub(now); wait > 0 && len(o.drawn) > 0 && !o.closed && !o.repair {
 		return b, wait, false
 	}
 	var cells []Cell
@@ -242,16 +353,24 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 		cells = o.allowedLocked()
 	}
 
-	if len(o.drawn) == 0 && len(cells) == 0 {
+	if len(o.drawn) == 0 && len(cells) == 0 && !o.repair {
 		// No pets before or after: the child's bytes go on as they are.
 		b = append(b, q...)
 		o.parts = append(o.parts, part{child: true, end: len(b)})
 		o.consumeLocked(len(q))
+		if len(q) > 0 {
+			o.gen++
+		}
 		return b, 0, o.closed
 	}
-	if n == 0 && slices.Equal(cells, o.drawn) {
+	if n == 0 && slices.Equal(cells, o.drawn) && !o.repair {
 		return b, o.tailWaitLocked(now), false
 	}
+	// Rule 8: a frame that draws asks where the cursor is when it leaves nothing queued, so the
+	// shadow's cursor is the terminal's, and carries no output or the first after a pause. So a
+	// still pet and a flood ask nothing.
+	ask := o.asked != nil && !o.open && len(cells) > 0 && n == len(q) &&
+		(n == 0 || now.Sub(o.lastFrame) >= 2*interval)
 
 	switch {
 	case !cut:
@@ -265,22 +384,31 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 		b = o.appendChildLocked(b, q[:n], qs)
 		b = append(b, "\x1b[?2026h"...)
 		b = o.appendPetsLocked(b, false, nil, cells)
-		b = o.appendSyncEndLocked(b)
+		b = o.appendSyncEndLocked(b, ask)
 	case n > 0:
 		b = append(b, "\x1b[?2026h"...)
 		b = o.appendPetsLocked(b, true, q[:n], nil)
 		o.parts = append(o.parts, part{end: len(b)})
 		b = o.appendChildLocked(b, q[:n], qs)
 		b = o.appendPetsLocked(b, false, nil, cells)
-		b = o.appendSyncEndLocked(b)
+		b = o.appendSyncEndLocked(b, ask)
 	default:
 		b = append(b, "\x1b[?2026h"...)
 		b = o.appendPetsLocked(b, true, nil, cells)
-		b = o.appendSyncEndLocked(b)
+		b = o.appendSyncEndLocked(b, ask)
 	}
 	o.drawn = cells
 	o.lastFrame = now
+	o.repair = false
+	o.gen++
+	// The child's requests in this frame reach the terminal before ours.
 	o.consumeLocked(n)
+	if ask {
+		x, y := o.shadow.Cursor()
+		o.asked(true)
+		o.open = true
+		o.expect = expectation{x: x, y: y, colOK: x == 0 || o.shadow.At(x-1, y) != screen.Unsure, gen: o.gen}
+	}
 	return b, o.tailWaitLocked(now), o.closed
 }
 
@@ -301,11 +429,16 @@ func (o *Overlay) appendPetsLocked(b []byte, back bool, child []byte, cells []Ce
 		o.under, o.repeat = o.under[:0], o.repeat[:0]
 	}
 	if len(cells) > 0 {
+		cols, rows := o.shadow.Size()
 		for _, c := range cells {
 			o.under = o.shadow.AppendRestore(o.under, c.X, c.Y)
+			// The cell left of it too: a put-back of a wide character's right half writes there.
+			o.touchLocked(c.X, c.Y, cols, rows)
+			o.touchLocked(c.X-1, c.Y, cols, rows)
 		}
 		if cx, cy := o.shadow.Cursor(); cx > 0 && o.shadow.At(cx-1, cy) == screen.Text {
 			o.repeat = o.shadow.AppendRestore(o.repeat, cx-1, cy)
+			o.touchLocked(cx-1, cy, cols, rows)
 		}
 		b = appendCells(b, cells)
 	}
@@ -358,8 +491,11 @@ func (o *Overlay) appendChildLocked(b, child []byte, qs int64) []byte {
 }
 
 // appendSyncEndLocked ends our synchronized update, unless the child's own is open: ours never
-// ends theirs.
-func (o *Overlay) appendSyncEndLocked(b []byte) []byte {
+// ends theirs. Before it goes our cursor position request, if ask.
+func (o *Overlay) appendSyncEndLocked(b []byte, ask bool) []byte {
+	if ask {
+		b = append(b, "\x1b[6n"...)
+	}
 	if !o.track.sync {
 		b = append(b, "\x1b[?2026l"...)
 	}
@@ -373,7 +509,13 @@ func (o *Overlay) consumeLocked(n int) {
 		o.inSeq = o.track.pos-int64(len(o.queue)-n) != o.track.lastGround
 	}
 	o.queue = append(o.queue[:0], o.queue[n:]...)
-	o.track.dropSyncEnds(o.track.pos - int64(len(o.queue)))
+	sent := o.track.pos - int64(len(o.queue))
+	o.track.dropSyncEnds(sent)
+	for range o.track.takeAsks(sent) {
+		if o.asked != nil {
+			o.asked(false)
+		}
+	}
 	o.room.Broadcast()
 }
 

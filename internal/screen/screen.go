@@ -14,6 +14,7 @@ import (
 	"charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/parser"
 )
 
 // Kind is what a cell shows, which is all the pet ever learns of it.
@@ -193,6 +194,35 @@ func (s *Screen) Cursor() (x, y int) {
 	s.syncLocked()
 	p := s.emu.CursorPosition()
 	return p.X, p.Y
+}
+
+// CursorLineToTop drops the rows above the cursor, as a terminal does when it clears to the
+// cursor (Ghostty 1.4.0: Termio.zig clearScreen): the cursor's row becomes the top one, blank
+// rows come in below, and the cursor keeps its column. It reports false, changing nothing, on the
+// alternate screen, with a scroll region or side margins set, or inside a sequence.
+func (s *Screen) CursorLineToTop() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncLocked()
+	if s.emu.IsAltScreen() || s.margins[0] || s.p.State() != parser.GroundState {
+		return false
+	}
+	n := s.emu.CursorPosition().Y
+	if n == 0 {
+		return true
+	}
+	// Scroll up leaves the cursor where it is, and cursor up keeps its column; neither touches
+	// the pen, modes or the saved cursor.
+	s.feed(fmt.Appendf(s.scratch[:0], "\x1b[%dS\x1b[%dA", n, n))
+	// cvt fills the rows it scrolls in with the pen's background, a terminal's are blank.
+	cols, rows := s.emu.Width(), s.emu.Height()
+	for y := rows - n; y < rows; y++ {
+		for x := range cols {
+			s.emu.SetCell(x, y, nil)
+		}
+	}
+	s.emu.ClearScrollback()
+	return true
 }
 
 // Close stops the shadow.

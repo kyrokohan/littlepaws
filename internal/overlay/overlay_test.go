@@ -14,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kyrokohan/littlepaws/internal/input"
 	"github.com/kyrokohan/littlepaws/internal/screen"
 )
 
@@ -32,6 +33,20 @@ type rig struct {
 	frames   int    // writes holding bytes of ours
 	last     []byte // the last write
 	lax      bool   // skip the comparison, after a resize leaves a pet behind
+
+	// With listen, cursor position requests are answered through a real key filter.
+	keys      *input.Filter
+	kw        io.Writer    // where the terminal's answers are typed
+	keyOut    bytes.Buffer // what reached the child
+	asks      []rigAsk     // requests that reached the terminal, not yet answered, in order
+	childKeys []byte       // the answers the child's own requests should get
+	ourAsks   int          // our requests so far
+}
+
+// rigAsk is a request that reached the terminal and where the terminal's cursor was then.
+type rigAsk struct {
+	ours bool
+	x, y int
 }
 
 func newRig(t *testing.T, cols, rows int) *rig {
@@ -67,6 +82,87 @@ func likeShadow(e *cvt.Emulator) *cvt.Emulator {
 	return e
 }
 
+// listen has frames ask where the cursor is, answered by r.answer through a key filter.
+func (r *rig) listen() {
+	r.keys = input.New(r.ov.CursorAt)
+	r.ov.Ask(r.keys.Asked)
+	r.kw = r.keys.To(&r.keyOut)
+}
+
+// answer has the terminal answer every request so far, in order.
+func (r *rig) answer() {
+	for len(r.asks) > 0 {
+		a := r.asks[0]
+		r.answerAs(a.x, a.y)
+	}
+}
+
+// answerAs has the terminal answer the oldest request with x, y, as if its cursor were there.
+func (r *rig) answerAs(x, y int) {
+	a := r.asks[0]
+	r.asks = r.asks[1:]
+	b := fmt.Appendf(nil, "\x1b[%d;%dR", y+1, x+1)
+	if !a.ours {
+		r.childKeys = append(r.childKeys, b...)
+	}
+	r.kw.Write(b)
+}
+
+// drift does to the terminal what Cmd+K does in Ghostty away from a prompt, behind the
+// shadow's back. Until the overlay follows, got shows what a pet put back meanwhile.
+func (r *rig) drift() {
+	clearToCursor(r.ref)
+	clearToCursor(r.got)
+	r.lax = true
+}
+
+// clearToCursor does to e what Ghostty 1.4.0 does on Cmd+K away from a prompt (Termio.zig
+// clearScreen, PageList.zig eraseRows): the rows above the cursor go, the rest move up, blank
+// rows come in below, and the cursor keeps its column. It moves cells, not the sequences the
+// shadow uses.
+func clearToCursor(e *cvt.Emulator) {
+	n := e.CursorPosition().Y
+	if n == 0 {
+		return
+	}
+	cols, rows := e.Width(), e.Height()
+	for y := range rows {
+		// Blanked first: setting a wide character writes its right half itself.
+		for x := range cols {
+			e.SetCell(x, y, nil)
+		}
+		if y+n >= rows {
+			continue
+		}
+		for x := range cols {
+			if c := e.CellAt(x, y+n); c != nil && c.Width > 0 {
+				moved := *c
+				e.SetCell(x, y, &moved)
+			}
+		}
+	}
+	fmt.Fprintf(e, "\x1b[%dA", n)
+}
+
+// refWrite sends the child's seg to ref, noting where ref's cursor is at each of the child's
+// requests, which the terminal answers with that.
+func (r *rig) refWrite(seg []byte) {
+	start := r.child.pos
+	r.child.feed(seg)
+	from := 0
+	for _, a := range r.child.asks {
+		i := int(a - start)
+		r.ref.Write(seg[from:i])
+		from = i
+		if r.keys != nil {
+			p := r.ref.CursorPosition()
+			r.asks = append(r.asks, rigAsk{x: p.X, y: p.Y})
+		}
+	}
+	r.child.asks = r.child.asks[:0]
+	r.ref.Write(seg[from:])
+}
+
 // rigTerm is the terminal the overlay writes to.
 type rigTerm struct{ r *rig }
 
@@ -81,8 +177,7 @@ func (w rigTerm) Write(p []byte) (int, error) {
 			if !r.lax {
 				r.sameScreens()
 			}
-			r.ref.Write(seg)
-			r.child.feed(seg)
+			r.refWrite(seg)
 			r.written = append(r.written, seg...)
 			if r.child.alt != r.ref.IsAltScreen() {
 				r.t.Fatalf("the tracker has the alternate screen %t, the terminal %t", r.child.alt, r.ref.IsAltScreen())
@@ -94,6 +189,13 @@ func (w rigTerm) Write(p []byte) (int, error) {
 			ours = true
 		}
 		r.got.Write(seg)
+		if !pt.child && r.keys != nil {
+			for range bytes.Count(seg, []byte("\x1b[6n")) {
+				p := r.got.CursorPosition()
+				r.asks = append(r.asks, rigAsk{ours: true, x: p.X, y: p.Y})
+				r.ourAsks++
+			}
+		}
 	}
 	if from != len(p) {
 		r.t.Fatalf("parts cover %d of %d bytes", from, len(p))
@@ -133,6 +235,12 @@ func (r *rig) close() {
 		r.t.Fatalf("the child's bytes changed on the way:\nsent    %q\nwritten %q", r.sent, r.written)
 	}
 	r.sameScreens()
+	if r.keys != nil {
+		r.answer()
+		if !bytes.Equal(r.keyOut.Bytes(), r.childKeys) {
+			r.t.Fatalf("the child's answers changed on the way:\nwant %q\ngot  %q", r.childKeys, r.keyOut.Bytes())
+		}
+	}
 }
 
 // block is a two-cell magenta block at column x of row y.
@@ -684,6 +792,8 @@ func token(s *source, cols, rows int, ses *session) string {
 			fmt.Fprintf(&b, "\x1b[3%dmline %d\x1b[0m\r\n", i%8, i)
 		}
 		return b.String()
+	case 24:
+		return "\x1b[6n"
 	case 25:
 		return "\x1b[1;4:3;38;5;208;48;2;10;20;30;58;2;1;2;3mstyled\x1b[m"
 	case 26:
@@ -739,6 +849,7 @@ func token(s *source, cols, rows int, ses *session) string {
 func transparency(t *testing.T, data []byte) {
 	const cols, rows = 20, 6
 	r := newRig(t, cols, rows)
+	r.listen()
 	s := source(data)
 	ses := &session{tr: r.ov.track}
 	for len(s) > 0 {
@@ -759,6 +870,8 @@ func transparency(t *testing.T, data []byte) {
 				r.ov.Show(cells)
 			case 1:
 				r.now = r.now.Add(time.Duration(s.next()%3) * interval / 2)
+			case 3:
+				r.answer()
 			}
 			if s.next()%2 == 0 {
 				r.step()
