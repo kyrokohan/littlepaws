@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -173,6 +174,27 @@ func setSize(t *testing.T, f *os.File, rows, cols uint16) {
 	t.Helper()
 	if err := unix.IoctlSetWinsize(int(f.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: rows, Col: cols}); err != nil {
 		t.Fatalf("setting the size: %v", err)
+	}
+}
+
+// TestPTYStaysOutOfThePoller holds both ends of a new pty outside Go's poller, where they would
+// slow the relay whenever any timer is pending, and closed on exec, so the shell cannot keep
+// the master open.
+func TestPTYStaysOutOfThePoller(t *testing.T) {
+	master, slave, err := openPTY()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	for _, f := range []*os.File{master, slave} {
+		if err := f.SetReadDeadline(time.Now()); !errors.Is(err, os.ErrNoDeadline) {
+			t.Errorf("%s takes a deadline (%v), so it is in the poller", f.Name(), err)
+		}
+		flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFD, 0)
+		if err != nil || flags&unix.FD_CLOEXEC == 0 {
+			t.Errorf("%s is not closed on exec: flags %#x, %v", f.Name(), flags, err)
+		}
 	}
 }
 
