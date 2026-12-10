@@ -14,7 +14,7 @@ const ioctlGetTermios = unix.TCGETS
 
 // openPTY returns both ends of a new pseudo-terminal.
 func openPTY() (master, slave *os.File, err error) {
-	master, err = os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	master, err = openTTY("/dev/ptmx")
 	if err != nil {
 		return nil, nil, fmt.Errorf("opening a pseudo-terminal: %w", err)
 	}
@@ -25,7 +25,7 @@ func openPTY() (master, slave *os.File, err error) {
 		n, err = unix.IoctlGetInt(fd, unix.TIOCGPTN)
 	}
 	if err == nil {
-		slave, err = os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
+		slave, err = openTTY(fmt.Sprintf("/dev/pts/%d", n))
 	}
 	if err != nil {
 		master.Close()

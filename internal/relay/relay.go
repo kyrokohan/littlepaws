@@ -102,6 +102,22 @@ func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int)
 	}
 }
 
+// openTTY opens a terminal device for blocking use. os.OpenFile would also register it with
+// Go's poller, and a registered pseudo-terminal wakes the poller's thread on every chunk of
+// output whenever any timer is pending.
+func openTTY(path string) (*os.File, error) {
+	for {
+		fd, err := unix.Open(path, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		}
+		return os.NewFile(uintptr(fd), path), nil
+	}
+}
+
 // copySize gives the pseudo-terminal the size of tty, and returns it; the kernel tells the child
 // with SIGWINCH.
 func copySize(master, tty *os.File) (*unix.Winsize, error) {
