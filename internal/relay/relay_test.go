@@ -17,6 +17,8 @@ import (
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
+
+	"github.com/kyrokohan/littlepaws/internal/input"
 )
 
 // childEnv tells the test binary, started again as the relay's child, which part to play.
@@ -91,6 +93,12 @@ type result struct {
 // binary in mode as its child.
 func start(t *testing.T, mode string) *session {
 	t.Helper()
+	return startWith(t, mode, nil)
+}
+
+// startWith is start with keys handed to Run.
+func startWith(t *testing.T, mode string, keys func(io.Writer) io.Writer) *session {
+	t.Helper()
 	outer, tty, err := openPTY()
 	if err != nil {
 		t.Skipf("no pseudo-terminals here: %v", err)
@@ -122,7 +130,7 @@ func start(t *testing.T, mode string) *session {
 			s.mu.Lock()
 			s.sizes = append(s.sizes, fmt.Sprintf("%dx%d", cols, rows))
 			s.mu.Unlock()
-		})
+		}, keys)
 		s.done <- result{status, err}
 	}()
 	return s
@@ -224,14 +232,25 @@ func TestInputArrivesUnchanged(t *testing.T) {
 	}
 }
 
-// A child that never reads must not hold up its output behind typed input it leaves unread.
+// A child that never reads must not hold up its output behind typed input it leaves unread, with
+// the key filter in too, scanning for an answer of ours.
 func TestUnreadInputDoesNotStallOutput(t *testing.T) {
-	s := start(t, "write")
-	go s.outer.Write(bytes.Repeat([]byte("x"), payloadSize))
-	want := payload()
-	s.waitFor(t, "the payload", func(b []byte) bool { return len(b) >= len(want) })
-	if status := s.wait(t); status != 0 {
-		t.Fatalf("status %d, want 0", status)
+	for _, filtered := range []bool{false, true} {
+		t.Run(fmt.Sprint("filtered ", filtered), func(t *testing.T) {
+			var keys func(io.Writer) io.Writer
+			if filtered {
+				f := input.New(func(x, y int) {})
+				f.Asked(true)
+				keys = f.To
+			}
+			s := startWith(t, "write", keys)
+			go s.outer.Write(bytes.Repeat([]byte("x"), payloadSize))
+			want := payload()
+			s.waitFor(t, "the payload", func(b []byte) bool { return len(b) >= len(want) })
+			if status := s.wait(t); status != 0 {
+				t.Fatalf("status %d, want 0", status)
+			}
+		})
 	}
 }
 

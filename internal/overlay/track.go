@@ -28,6 +28,7 @@ type tracker struct {
 	cur        int64   // the position just after the byte being parsed, for the handlers
 	lastGround int64   // the last position at which the output was between sequences
 	syncEnds   []int64 // positions just after each sequence that may end a synchronized update
+	asks       []int64 // positions just after each cursor position request of the child's
 }
 
 func newTracker() *tracker {
@@ -89,6 +90,16 @@ func (t *tracker) dropSyncEnds(pos int64) {
 		i++
 	}
 	t.syncEnds = t.syncEnds[i:]
+}
+
+// takeAsks forgets the child's cursor position requests at or before pos, and reports how many.
+func (t *tracker) takeAsks(pos int64) int {
+	i := 0
+	for i < len(t.asks) && t.asks[i] <= pos {
+		i++
+	}
+	t.asks = t.asks[i:]
+	return i
 }
 
 // ground reports the output being between sequences and characters, where bytes may be added.
@@ -169,6 +180,12 @@ func (t *tracker) csi(cmd ansi.Cmd, params ansi.Params) {
 		t.lost[t.screen()] = true
 		t.syncEnds = append(t.syncEnds, t.cur)
 	case inter != 0:
+	case prefix == 0 && final == 'n' && len(params) == 1:
+		// A cursor position request, CSI 6 n: the terminal answers it with the keys, in order
+		// with ours (rule 8). CSI ? 6 n has another answer.
+		if n, _, _ := params.Param(0, 0); n == 6 {
+			t.asks = append(t.asks, t.cur)
+		}
 	// shortcut: CSI s with parameters sets margins and is never taken for a save.
 	case prefix == 0 && final == 's' && len(params) == 0: // SCOSC
 		t.saved[t.screen()] = true

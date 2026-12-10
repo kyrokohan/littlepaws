@@ -160,3 +160,19 @@ func TestTrackerPositions(t *testing.T) {
 		t.Fatalf("after dropping to 16: %v", tr.syncEnds)
 	}
 }
+
+func TestTrackerNotesCursorRequests(t *testing.T) {
+	tr := newTracker()
+	// Only the plain request counts: not ?6n, 5n, a request split from its end and finished
+	// later counts once, and 6n inside a string is text.
+	out := "a\x1b[6nb\x1b[?6n\x1b[5n\x1b]0;[6n\x07\x1b[6"
+	tr.feed([]byte(out))
+	tr.feed([]byte("n"))
+	want := []int64{5, int64(len(out)) + 1}
+	if !slices.Equal(tr.asks, want) {
+		t.Fatalf("requests at %v, want %v", tr.asks, want)
+	}
+	if n := tr.takeAsks(5); n != 1 || len(tr.asks) != 1 {
+		t.Fatalf("took %d, %d left", n, len(tr.asks))
+	}
+}

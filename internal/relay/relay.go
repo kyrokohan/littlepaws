@@ -21,8 +21,9 @@ const drainGrace = 250 * time.Millisecond
 
 // Run starts cmd on a new pseudo-terminal the size of in, puts in into raw mode, copies bytes
 // both ways until the child exits, restores in, and returns the child's exit status. Each chunk
-// of the child's output is one write to out. resized, if not nil, hears each new size.
-func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int)) (int, error) {
+// of the child's output is one write to out. resized, if not nil, hears each new size. keys, if
+// not nil, is handed the pseudo-terminal and returns what the input is written to instead.
+func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int), keys func(io.Writer) io.Writer) (int, error) {
 	master, slave, err := openPTY()
 	if err != nil {
 		return 0, err
@@ -76,7 +77,11 @@ func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int)
 	}()
 	// shortcut: this goroutine stays blocked reading in after Run returns, harmless while the
 	// process exits right after; a caller that lives on needs a read it can cancel.
-	go io.Copy(master, in)
+	var to io.Writer = master
+	if keys != nil {
+		to = keys(master)
+	}
+	go io.Copy(to, in)
 
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()

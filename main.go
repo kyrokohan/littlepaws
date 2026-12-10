@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
+	"github.com/kyrokohan/littlepaws/internal/input"
 	"github.com/kyrokohan/littlepaws/internal/overlay"
 	"github.com/kyrokohan/littlepaws/internal/relay"
 	"github.com/kyrokohan/littlepaws/internal/screen"
@@ -49,7 +50,7 @@ func run() int {
 	cmd := exec.Command(shell)
 	cmd.Env = append(os.Environ(), envPID+"="+strconv.Itoa(os.Getpid()))
 	if *bare {
-		return exit(relay.Run(os.Stdin, os.Stdout, cmd, nil))
+		return exit(relay.Run(os.Stdin, os.Stdout, cmd, nil, nil))
 	}
 
 	shadow := screen.New(cols, rows)
@@ -58,8 +59,11 @@ func run() int {
 		go dumpOnSignal(shadow, *debugGrid)
 	}
 	ov := overlay.New(os.Stdout, shadow)
+	// The terminal's answers to the overlay's cursor requests come back with the keys.
+	keys := input.New(ov.CursorAt)
+	ov.Ask(keys.Asked)
 	go testBlock(ov, shadow)
-	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize)
+	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To)
 	ov.Close()
 	return exit(status, err)
 }

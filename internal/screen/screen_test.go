@@ -263,3 +263,71 @@ func TestNoWrapLeftOnAltExit(t *testing.T) {
 		s.Close()
 	}
 }
+
+// moveUp does by hand, cell by cell, what a terminal does when it clears to the cursor, as the
+// model CursorLineToTop is checked against.
+func moveUp(e *cvt.Emulator) {
+	n := e.CursorPosition().Y
+	cols, rows := e.Width(), e.Height()
+	for y := range rows {
+		for x := range cols {
+			e.SetCell(x, y, nil)
+		}
+		if y+n >= rows {
+			continue
+		}
+		for x := range cols {
+			if c := e.CellAt(x, y+n); c != nil && c.Width > 0 {
+				moved := *c
+				e.SetCell(x, y, &moved)
+			}
+		}
+	}
+	fmt.Fprintf(e, "\x1b[%dA", n)
+}
+
+func TestCursorLineToTop(t *testing.T) {
+	const out = "\x1b[1;31mab\x1b]8;;http://x\x07cd\x1b]8;;\x07\x1b[m\r\n" +
+		"猫猫x\r\n\x1b[4mline\x1b[m\r\n$ \x1b7\r\n\r\n\x1b[1A> \x1b[44m"
+	s := New(10, 6)
+	defer s.Close()
+	model := cvt.NewEmulator(10, 6)
+	go io.Copy(io.Discard, model)
+	defer model.Close()
+	s.Write([]byte(out))
+	model.Write([]byte(out))
+	if !s.CursorLineToTop() {
+		t.Fatal("refused")
+	}
+	moveUp(model)
+	// The pen is kept for the next character, and ESC 8 still goes to the slot saved.
+	more := "Z\x1b8W"
+	s.Write([]byte(more))
+	model.Write([]byte(more))
+	s.Sync()
+	if a, b := s.emu.CursorPosition(), model.CursorPosition(); a != b {
+		t.Fatalf("cursor %v, model %v", a, b)
+	}
+	for y := range 6 {
+		for x := range 10 {
+			a, b := s.emu.CellAt(x, y), model.CellAt(x, y)
+			if a.Content != b.Content || a.Width != b.Width || !a.Style.Equal(&b.Style) || a.Link != b.Link {
+				t.Fatalf("cell %d,%d: %+v, model %+v\n%s\nmodel:\n%s", x, y, *a, *b, s.emu.String(), model.String())
+			}
+		}
+	}
+	if s.emu.Scrollback() != nil && s.emu.Scrollback().Len() != 0 {
+		t.Fatal("rows were kept in scrollback")
+	}
+}
+
+func TestCursorLineToTopRefuses(t *testing.T) {
+	for _, out := range []string{"\x1b[?1049hx\r\ny", "x\r\n\x1b[2;4ry", "x\r\ny\x1b[3"} {
+		s := New(10, 6)
+		s.Write([]byte(out))
+		if s.CursorLineToTop() {
+			t.Errorf("after %q: did not refuse", out)
+		}
+		s.Close()
+	}
+}

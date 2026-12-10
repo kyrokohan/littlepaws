@@ -13,9 +13,10 @@ import (
 	"testing"
 )
 
-// seesText are the packages that can see what the terminal shows. docs/DESIGN.md promises they
-// cannot write it anywhere, so they import neither os nor log. Add a package here when it lands.
-var seesText = []string{"screen", "overlay"}
+// seesText are the packages that can see text or keys: what the terminal shows or what is typed.
+// docs/DESIGN.md promises they cannot write it anywhere, so they import neither os nor log. Add a
+// package here when it lands.
+var seesText = []string{"screen", "overlay", "input"}
 
 // imports lists each non-test Go file of the module with the paths it imports.
 func imports(t *testing.T) map[string][]string {
