@@ -3,7 +3,10 @@
 package overlay
 
 import (
+	"errors"
+	"fmt"
 	"io"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -43,6 +46,8 @@ type Overlay struct {
 	closed    bool
 	left      bool  // the leave bytes went out, after the last frame
 	err       error // the terminal's first write error
+	dead      bool  // littlepaws' own code failed: nothing reads the shadow or the tracker again
+	failure   error // the first such failure, with its stack
 
 	// Rule 8: where the terminal's cursor is, asked so that a terminal that changed its screen by
 	// itself (Cmd+K) is followed.
@@ -108,10 +113,22 @@ func (o *Overlay) Write(p []byte) (int, error) {
 		<-o.done
 		return o.term.Write(p)
 	}
-	if o.err != nil {
-		defer o.mu.Unlock()
-		return 0, o.err
+	if err := o.err; err != nil {
+		o.mu.Unlock()
+		return 0, err
 	}
+	o.guardLocked(func() bool { o.pumpLocked(p); return false })
+	nudge := o.nudge
+	o.mu.Unlock()
+	o.kick()
+	tell(nudge)
+	return len(p), nil
+}
+
+// pumpLocked plays p onto the shadow and the tracker, and queues it. p is queued even if they
+// fail on it: it is the child's.
+func (o *Overlay) pumpLocked(p []byte) {
+	defer func() { o.queue = append(o.queue, p...) }()
 	o.shadow.Write(p)
 	o.lastIn = o.now()
 	o.gen++
@@ -123,12 +140,38 @@ func (o *Overlay) Write(p []byte) (int, error) {
 	case o.tailSince.IsZero() || o.track.lastGround != before:
 		o.tailSince = o.now()
 	}
-	o.queue = append(o.queue, p...)
-	nudge := o.nudge
+}
+
+// guardLocked runs f, which needs the lock, and reports what it does. If f panics, the overlay is
+// dead and it reports true: a fault in littlepaws' own code stops the drawing, not the shell.
+func (o *Overlay) guardLocked(f func() bool) (r bool) {
+	defer func() {
+		if v := recover(); v != nil {
+			o.failLocked(v, debug.Stack())
+			r = true
+		}
+	}()
+	return f()
+}
+
+// Fail makes the overlay dead after a fault elsewhere in littlepaws' own code, such as the pets'
+// loop, with v what it panicked with and stack where.
+func (o *Overlay) Fail(v any, stack []byte) {
+	o.mu.Lock()
+	o.failLocked(v, stack)
 	o.mu.Unlock()
+}
+
+// failLocked makes the overlay dead, keeping the first failure. As after Close, the writer sends
+// what is queued with the pets put back, and output passes straight through after; but nothing
+// reads the shadow or the tracker again, which may have stopped half way through a chunk.
+func (o *Overlay) failLocked(v any, stack []byte) {
+	if o.failure == nil {
+		o.failure = fmt.Errorf("stopped drawing after a fault: %v\n%s", v, stack)
+	}
+	o.dead, o.closed = true, true
+	o.room.Broadcast()
 	o.kick()
-	tell(nudge)
-	return len(p), nil
 }
 
 // Resize follows a new terminal size. The terminal may have reflowed its text, so pets drawn
@@ -136,18 +179,28 @@ func (o *Overlay) Write(p []byte) (int, error) {
 // trusted again until it is fully cleared.
 func (o *Overlay) Resize(cols, rows int) {
 	o.mu.Lock()
+	changed := o.guardLocked(func() bool { return o.resizeLocked(cols, rows) })
+	nudge := o.nudge
+	o.mu.Unlock()
+	if changed {
+		tell(nudge)
+	}
+}
+
+// resizeLocked is Resize, and reports whether the size changed.
+func (o *Overlay) resizeLocked(cols, rows int) bool {
+	if o.dead {
+		return false
+	}
 	if c, r := o.shadow.Size(); c == cols && r == rows {
-		o.mu.Unlock()
-		return
+		return false
 	}
 	o.shadow.Resize(cols, rows)
 	o.drawn, o.under, o.repeat = nil, o.under[:0], o.repeat[:0]
 	o.track.lost = [2]bool{true, true}
 	o.gen++
 	o.touched, o.repair = nil, false
-	nudge := o.nudge
-	o.mu.Unlock()
-	tell(nudge)
+	return true
 }
 
 // Nudge has each write of output and each resize tell c, without waiting when c is full.
@@ -177,7 +230,7 @@ func (o *Overlay) Ask(asked func(ours bool)) {
 // what the shadow had when it was asked, it tells whether the terminal cleared to the cursor.
 func (o *Overlay) CursorAt(x, y int) {
 	o.mu.Lock()
-	due := o.cursorAtLocked(x, y)
+	due := o.guardLocked(func() bool { return o.cursorAtLocked(x, y) })
 	o.mu.Unlock()
 	if due {
 		o.kick()
@@ -265,7 +318,8 @@ func (o *Overlay) Show(cells []Cell) {
 }
 
 // Close sends what is queued, puts the pets back and draws no more, then leaves the terminal as a
-// shell expects it, once. Writes after it pass straight through.
+// shell expects it, once. Writes after it pass straight through. It reports the terminal's first
+// write error and any fault in littlepaws' own code.
 func (o *Overlay) Close() error {
 	o.mu.Lock()
 	o.closed = true
@@ -277,13 +331,16 @@ func (o *Overlay) Close() error {
 	defer o.mu.Unlock()
 	if !o.left {
 		o.left = true
-		b := o.track.appendLeave(nil)
+		b := []byte("\x1b[m\x1b[?25h")
+		if !o.dead {
+			b = o.track.appendLeave(nil)
+		}
 		o.parts = append(o.parts[:0], part{end: len(b)})
 		if _, err := o.term.Write(b); err != nil && o.err == nil {
 			o.err = err
 		}
 	}
-	return o.err
+	return errors.Join(o.err, o.failure)
 }
 
 func (o *Overlay) kick() { tell(o.wake) }
@@ -317,6 +374,29 @@ func (o *Overlay) run(start []byte) {
 // never; last reports the final frame, after Close.
 func (o *Overlay) step() (wrote bool, next time.Duration, last bool) {
 	o.mu.Lock()
+	locked := true
+	defer func() {
+		if v := recover(); v != nil {
+			if !locked {
+				o.mu.Lock()
+			}
+			again := o.dead
+			o.failLocked(v, debug.Stack())
+			o.mu.Unlock()
+			// The next step sends the last frame; after a fault in that, there is none.
+			wrote, next, last = true, 0, again
+		}
+	}()
+	if o.dead {
+		b := o.deadFrameLocked(o.buf[:0])
+		o.buf = b
+		o.mu.Unlock()
+		locked = false
+		if len(b) > 0 {
+			o.write(b)
+		}
+		return len(b) > 0, 0, true
+	}
 	now := o.now()
 	b, next, last := o.composeLocked(now)
 	o.buf = b
@@ -333,6 +413,7 @@ func (o *Overlay) step() (wrote bool, next time.Duration, last bool) {
 		}
 	}
 	o.mu.Unlock()
+	locked = false
 	if quiet {
 		o.shadow.Sync()
 	}
@@ -351,6 +432,19 @@ func (o *Overlay) write(b []byte) {
 		}
 		o.mu.Unlock()
 	}
+}
+
+// deadFrameLocked is the last frame after a fault: the pets put back, from bytes taken when they
+// were drawn, then the queue as it is.
+func (o *Overlay) deadFrameLocked(b []byte) []byte {
+	o.parts = o.parts[:0]
+	b = o.appendPetsLocked(b, true, o.queue, nil)
+	o.parts = append(o.parts, part{end: len(b)})
+	b = append(b, o.queue...)
+	o.parts = append(o.parts, part{child: true, end: len(b)})
+	o.queue, o.drawn = o.queue[:0], nil
+	o.room.Broadcast()
+	return b
 }
 
 // composeLocked builds the next frame: the pets put back, the child's queued bytes up to where

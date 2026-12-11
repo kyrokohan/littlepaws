@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -97,11 +98,25 @@ func run() int {
 	}
 	nudge := make(chan struct{}, 1)
 	ov.Nudge(nudge)
-	go loop(pets.step, pets.hide, nudge, commands())
+	go guard(func() { loop(pets.step, pets.hide, nudge, commands()) }, ov.Fail)
 	// Closed before the terminal's settings are restored, and again for a return before raw mode.
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To, func() { ov.Close() })
-	ov.Close()
+	// Printed with the terminal restored; the status stays the shell's.
+	if fault := ov.Close(); fault != nil {
+		fmt.Fprintln(os.Stderr, "littlepaws:", fault)
+	}
 	return exit(status, err)
+}
+
+// guard runs f and hands fail what it panics with, and where: a fault in the pets' code stops the
+// pets, not the shell.
+func guard(f func(), fail func(v any, stack []byte)) {
+	defer func() {
+		if v := recover(); v != nil {
+			fail(v, debug.Stack())
+		}
+	}()
+	f()
 }
 
 // exit turns the relay's result into the status littlepaws leaves with.

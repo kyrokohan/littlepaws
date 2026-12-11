@@ -463,6 +463,29 @@ func TestStartsUnderAStaleName(t *testing.T) {
 	}
 }
 
+// A fault in the pets' loop reaches fail once, with what it panicked with, and ends the loop, not
+// littlepaws.
+func TestGuarded(t *testing.T) {
+	faults, done := make(chan any, 2), make(chan struct{})
+	go func() {
+		defer close(done)
+		guard(func() {
+			loop(func(time.Duration) time.Duration { panic("a fault") }, func() {}, make(chan struct{}), make(chan control.Command))
+		}, func(v any, _ []byte) { faults <- v })
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop did not end")
+	}
+	if len(faults) != 1 {
+		t.Fatalf("%d faults reached fail, want 1", len(faults))
+	}
+	if v := <-faults; v != "a fault" {
+		t.Errorf("fail got %v", v)
+	}
+}
+
 // littlepaws shoo signals only a littlepaws: the process named in the environment, once its name
 // is checked.
 func TestShoo(t *testing.T) {

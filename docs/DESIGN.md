@@ -98,6 +98,7 @@ Known limits:
 
 - littlepaws refuses to start inside itself: when `LITTLEPAWS_PID`, which it sets for its shell, names a littlepaws that is running.
 - When the shell exits, or littlepaws gets SIGHUP or SIGTERM and hangs up on the shell, it puts the pets back, ends a synchronized update left open, leaves the alternate screen if a program left it on, resets the style, shows the cursor, and then gives the terminal its settings back. It leaves with the shell's exit status.
+- If littlepaws' own code fails, it stops drawing and the shell runs on, as under `-bare`. The pets are put back where they still can be. The error is printed when the shell exits.
 - `ssh host` inside littlepaws needs nothing on the host.
 
 Known limits:
@@ -106,6 +107,7 @@ Known limits:
 - SIGKILL ends littlepaws at once: the pets and the terminal's raw mode stay until `reset`. So do SIGINT and SIGQUIT sent to littlepaws itself.
 - Mouse reporting, bracketed paste and keyboard modes that a killed program left on are not reset.
 - A shell that ignores the hang-up keeps littlepaws waiting.
+- A failure while a frame is being built can leave a pet on screen until that text is drawn again.
 
 ## How pets look
 

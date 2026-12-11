@@ -783,6 +783,123 @@ func (w *lockedBuffer) bytes() []byte {
 	return bytes.Clone(w.b)
 }
 
+// waitDrawn fails the test unless a block shows in term within five seconds.
+func waitDrawn(t *testing.T, term *lockedBuffer) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !bytes.Contains(term.bytes(), []byte(";48;5;201m")); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the block was not drawn")
+		}
+	}
+}
+
+// faulty is an overlay with its writer running, on a clock that panics while fault is set: a
+// fault in littlepaws' own code. It shows a block, then lets the writer go idle.
+func faulty(t *testing.T) (o *Overlay, term *lockedBuffer, fault *atomic.Bool) {
+	term, fault = new(lockedBuffer), new(atomic.Bool)
+	shadow := screen.New(20, 6)
+	t.Cleanup(func() { shadow.Close() })
+	o = newOverlay(term, shadow, func() time.Time {
+		if fault.Load() {
+			panic("a fault")
+		}
+		return time.Now()
+	})
+	go o.run(nil)
+	o.Write([]byte(clear + "$ "))
+	o.Show(block(4, 1))
+	waitDrawn(t, term)
+	time.Sleep(100 * time.Millisecond)
+	return o, term, fault
+}
+
+// failedOpen fails the test unless Close reports the fault and out, all the overlay wrote, shows
+// on a terminal what child alone would, with no pet left.
+func failedOpen(t *testing.T, o *Overlay, term *lockedBuffer, child string) {
+	t.Helper()
+	if err := o.Close(); err == nil || !strings.Contains(err.Error(), "a fault") {
+		t.Errorf("Close = %v, want the fault", err)
+	}
+	got, ref := cvt.NewEmulator(20, 6), cvt.NewEmulator(20, 6)
+	for _, e := range []*cvt.Emulator{got, ref} {
+		defer e.Close()
+		go io.Copy(io.Discard, e)
+	}
+	got.Write(term.bytes())
+	ref.Write([]byte(child))
+	if got.String() != ref.String() {
+		t.Errorf("the terminal shows\n%s\nwant\n%s", got.String(), ref.String())
+	}
+	for y := range 6 {
+		for x := range 20 {
+			if got.CellAt(x, y).Style.Bg == ansi.IndexedColor(201) {
+				t.Fatalf("a pet is left at %d,%d", x, y)
+			}
+		}
+	}
+}
+
+// A fault while the pump takes output stops the drawing, not the shell: that output still goes
+// on, after the pets are put back, later output passes straight through, and Close reports it.
+func TestPumpFailsOpen(t *testing.T) {
+	o, term, fault := faulty(t)
+	fault.Store(true)
+	for _, s := range []string{"one\r\n", "two\r\n"} {
+		if n, err := o.Write([]byte(s)); n != len(s) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v", s, n, err)
+		}
+	}
+	failedOpen(t, o, term, clear+"$ one\r\ntwo\r\n")
+}
+
+// A fault in the writer stops the drawing too, and its last frame reads nothing of the shadow,
+// which may be what failed.
+func TestWriterFailsOpen(t *testing.T) {
+	o, term, fault := faulty(t)
+	o.mu.Lock()
+	o.shadow = nil
+	o.mu.Unlock()
+	fault.Store(true)
+	o.Show(block(6, 2))
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		o.mu.Lock()
+		dead := o.dead
+		o.mu.Unlock()
+		if dead {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the writer's fault was not caught")
+		}
+	}
+	o.Write([]byte("one\r\n"))
+	failedOpen(t, o, term, clear+"$ one\r\n")
+}
+
+// A fault while the terminal's answer or a new size is taken stops the drawing, and keys still
+// reach the shell.
+func TestAnswerFailsOpen(t *testing.T) {
+	o := newOverlay(io.Discard, nil, time.Now)
+	keys := input.New(o.CursorAt)
+	o.Ask(keys.Asked)
+	o.open, o.expect = true, expectation{gen: o.gen}
+	keys.Asked(true)
+	var shell bytes.Buffer
+	keys.To(&shell).Write([]byte("\x1b[1;1Rls\r"))
+	if shell.String() != "ls\r" {
+		t.Errorf("the shell got %q, want %q", shell.String(), "ls\r")
+	}
+	if o.failure == nil {
+		t.Error("the answer's fault was not kept")
+	}
+
+	o = newOverlay(io.Discard, nil, time.Now)
+	o.Resize(30, 6)
+	if o.failure == nil {
+		t.Error("the resize's fault was not kept")
+	}
+}
+
 // Close leaves the terminal as a shell expects it, whatever a killed child left on: the pets put
 // back first, then the main screen, no synchronized update open, the parser between sequences,
 // the style reset and the cursor shown. A second Close writes nothing.
@@ -802,11 +919,7 @@ func TestCloseLeavesTheTerminalClean(t *testing.T) {
 			o.Write([]byte(c.child))
 			if c.name == "alternate screen" {
 				o.Show(block(0, 0))
-				for deadline := time.Now().Add(5 * time.Second); !bytes.Contains(term.bytes(), []byte(";48;5;201m")); time.Sleep(time.Millisecond) {
-					if time.Now().After(deadline) {
-						t.Fatal("the block was not drawn")
-					}
-				}
+				waitDrawn(t, &term)
 			}
 			o.Close()
 			out := term.bytes()
