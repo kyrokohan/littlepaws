@@ -74,7 +74,8 @@ func TestFallsLandsAndRests(t *testing.T) {
 	if landed != int(landTime/tick) {
 		t.Errorf("landed for %d ticks, want %d", landed, landTime/tick)
 	}
-	if p.Air || p.Y != 16 || mi.Rest() < restMin || mi.Rest() > restMax {
+	// Rest is the time until it sits, the first change.
+	if p.Air || p.Y != 16 || mi.Rest() != sitAfter {
 		t.Errorf("ends at %d,%d, air %t, resting %v", p.X, p.Y, p.Air, mi.Rest())
 	}
 }
@@ -327,5 +328,139 @@ func TestCorneredTriesOnce(t *testing.T) {
 	}
 	if want := 2; tries != want || p.X != 0 {
 		t.Errorf("tried %d times in 3 s, want %d, and ended at column %d", tries, want, p.X)
+	}
+}
+
+// napping is a pet standing on the floor of a 16 by 8 map, at the start of a minute's nap.
+func napping(t *testing.T) (Mind, Pet, Terrain) {
+	t.Helper()
+	tr, _ := parse(t, blankMap(16, 8))
+	mi := NewMind(1)
+	mi.act, mi.left = resting, time.Minute
+	return mi, Pet{X: 3, Y: 16, W: 10, H: 6, FootL: 3, FootR: 7}, tr
+}
+
+// Resting, it stands, sits after sitAfter and loafs after loafAfter, and does not move.
+func TestSitsThenLoafs(t *testing.T) {
+	mi, p, tr := napping(t)
+	start := p
+	var poses []skin.Pose
+	var at []time.Duration
+	for i := 1; i <= int(50*time.Second/tick); i++ {
+		mi, p = Think(mi, p, tr, nil, Senses{}, tick)
+		if len(poses) == 0 || poses[len(poses)-1] != mi.Pose {
+			poses, at = append(poses, mi.Pose), append(at, time.Duration(i)*tick)
+		}
+	}
+	if want := []skin.Pose{skin.Idle, skin.Sit, skin.Sleep}; !slices.Equal(poses, want) {
+		t.Fatalf("poses %v, want %v", poses, want)
+	}
+	// Within a tick: twelve ticks come to a hair under a second.
+	if at[1] < sitAfter || at[1] > sitAfter+tick || at[2] < loafAfter || at[2] > loafAfter+tick {
+		t.Errorf("sat at %v and loafed at %v, want %v and %v", at[1], at[2], sitAfter, loafAfter)
+	}
+	if p != start {
+		t.Errorf("moved while resting: %+v, was %+v", p, start)
+	}
+}
+
+// One rest in about four is a nap of napMin to napMax; the others last restMin to restMax and end
+// before it loafs.
+func TestShortRestNeverLoafs(t *testing.T) {
+	tr, _ := parse(t, blankMap(16, 8))
+	naps := 0
+	const seeds = 200
+	for seed := range uint64(seeds) {
+		mi := NewMind(seed).rest()
+		switch total := mi.left; {
+		case total >= napMin && total <= napMax:
+			naps++
+			continue
+		case total < restMin || total > restMax:
+			t.Fatalf("seed %d: a rest of %v", seed, total)
+		}
+		p := Pet{X: 3, Y: 16, W: 10, H: 6, FootL: 3, FootR: 7}
+		for mi.act == resting {
+			if mi, p = Think(mi, p, tr, nil, Senses{}, tick); mi.Pose == skin.Sleep {
+				t.Fatalf("seed %d: a short rest loafed", seed)
+			}
+		}
+	}
+	if naps < seeds/8 || naps > seeds*3/8 {
+		t.Errorf("%d naps in %d rests, want about a quarter", naps, seeds)
+	}
+}
+
+// Rest is the time to the next change: sitting, loafing or the end of the rest, whichever comes
+// first, so the loop wakes for each pose.
+func TestRestWakesForEachPose(t *testing.T) {
+	mi, p, tr := napping(t)
+	for _, tc := range []struct{ dt, want time.Duration }{
+		{time.Second, sitAfter - time.Second},
+		{4 * time.Second, loafAfter - 5*time.Second},
+		{15 * time.Second, time.Minute - 20*time.Second},
+	} {
+		if mi, p = Think(mi, p, tr, nil, Senses{}, tc.dt); mi.Rest() != tc.want {
+			t.Errorf("after %v more: Rest %v, want %v", tc.dt, mi.Rest(), tc.want)
+		}
+	}
+	for _, tc := range []struct{ rest, after time.Duration }{
+		{2 * time.Second, time.Second},     // ends before it would sit
+		{5 * time.Second, 4 * time.Second}, // ends before it would loaf
+	} {
+		mi, p, tr = napping(t)
+		mi.left = tc.rest
+		if mi, _ = Think(mi, p, tr, nil, Senses{}, tc.after); mi.Rest() != tc.rest-tc.after {
+			t.Errorf("a %v rest after %v: Rest %v, want the %v it has left", tc.rest, tc.after, mi.Rest(), tc.rest-tc.after)
+		}
+	}
+}
+
+// A loafing pet still leaves typing near it, standing at its next rest, and still falls when its
+// ground goes.
+func TestLoafEnds(t *testing.T) {
+	loafing := func(tr Terrain, p Pet) Mind {
+		t.Helper()
+		mi, _, _ := napping(t)
+		mi, _ = Think(mi, p, tr, nil, Senses{}, loafAfter)
+		if mi.Pose != skin.Sleep {
+			t.Fatalf("not loafing: %v", mi.Pose)
+		}
+		return mi
+	}
+	tr, _ := parse(t, blankMap(40, 6))
+	tr.CursorX, tr.CursorY = 27, 4
+	p := Pet{X: 15, Y: 12, W: 10, H: 6, FootL: 3, FootR: 7}
+	mi, q := Think(loafing(tr, p), p, tr, nil, Senses{Keys: 1}, tick)
+	if mi.Pose != skin.Walk {
+		t.Fatalf("typing near a loafing pet: it shows %v, want it to walk away", mi.Pose)
+	}
+	if mi, _, _ = untilRest(t, mi, q, tr); mi.Pose != skin.Idle {
+		t.Errorf("its next rest starts as %v, want Idle", mi.Pose)
+	}
+
+	_, ledge := parse(t, m(
+		"................",
+		"..cccccccccc....",
+		"..cccccccccc....",
+		"..cccccccccc....",
+		"..##########....",
+		"................",
+		"................",
+		"................",
+	))
+	gone, _ := parse(t, blankMap(16, 8))
+	shelf, _ := parse(t, m(
+		"................",
+		"................",
+		"................",
+		"................",
+		"..##########....",
+		"................",
+		"................",
+		"................",
+	))
+	if mi, _ := Think(loafing(shelf, ledge), ledge, gone, nil, Senses{}, tick); mi.Pose != skin.Fall {
+		t.Errorf("a loafing pet whose ground went shows %v, want Fall", mi.Pose)
 	}
 }
