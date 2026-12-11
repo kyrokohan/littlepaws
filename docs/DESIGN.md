@@ -21,13 +21,13 @@ Text is ground. When the text under the pet goes away, after `clear` for example
 4. A pet may cover any cell the shadow is sure of. When it draws, littlepaws takes from the shadow the bytes that put each covered cell back: a move, the cell's whole style from a reset, its link, and its character. A blank cell is erased, not typed as a space. A wide character is put back whole. The bytes are kept only until the pet is put back.
 
    A cell is sure when it, and everything left of it on its row, is one code point whose width terminals agree on: a narrow character of the basic plane, or a long-standing wide CJK character. Emoji, joined sequences and combining marks are not sure, nor is anything to their right. Pets pass behind those cells.
-5. While pets show, at most one frame goes out per about 8 ms, and the first output after a pause goes out at once. With no pets, or with the pets hidden (`littlepaws shoo`), the child's bytes go on as they are.
+5. While a pet or the badge is drawn, at most one frame goes out per about 8 ms, and the first output after a pause goes out at once. The badge stays while the pets are hidden (`littlepaws shoo`), so output is framed then too. With nothing drawn, as while rule 6 holds, the child's bytes go on as they are. `-bare` is the plain relay.
 6. Draw nothing new, pet or badge, while any of these holds. What is already drawn is still put back first.
    - the child has saved the cursor on this screen and not restored it (`ESC 7`, `CSI s`, `?1048`);
    - origin mode, insert mode, a line-drawing character set or an open hyperlink is in effect;
    - the cursor is at the right edge, where it may be waiting to wrap;
    - the shadow may not match this screen: the window was resized, the terminal's cursor is on another row than the shadow's (rule 8), or the child used a sequence the emulator does not follow (shift-out line drawing, insert mode, next line, soft reset, the old `?47` screen switch). This ends at the next full clear of that screen. Re-syncing a resize without a clear comes with #8.
-7. A pet that is not moving, with no output, writes zero bytes, and littlepaws sleeps until the next output, command or end of the pet's rest.
+7. With no pet moving and no output, littlepaws writes zero bytes, and sleeps until the next output, command or end of a pet's rest. With the pets hidden it sleeps until the next output or command. Output wakes it at most 12 times a second.
 8. Ask where the cursor is. A terminal can change its screen without telling any program: Cmd+K in Ghostty deletes the rows above the cursor. So a frame that draws a pet or the badge ends with a cursor position request (`CSI 6 n`) when it leaves none of the child's output waiting, no request of littlepaws' is unanswered, and it carries no output or the first output after a pause. A still pet and a flood ask nothing. The answer is used only if nothing was written since the request.
    - The same row as the shadow's: nothing happens.
    - The top row, with the shadow's cursor lower and the column as expected: the terminal cleared to the cursor. The shadow drops the rows above its cursor. The next frame writes the shadow's text into every cell a pet or the badge touched since the last matching answer, and into the cells the terminal moved those to.
@@ -69,7 +69,7 @@ Each pet has a mind, stepped with the time gone by and what it senses: the terra
 - Its choices come from a seed set at start.
 - When you type with the cursor on its rows and a few columns away, it leaves: to a spot off the cursor's row, or along the ground away from the cursor.
 - Pets are stepped 12 times a second while one moves or output arrives.
-- `littlepaws shoo`, run inside littlepaws, hides the pets; run again, it shows them where they were. It signals the littlepaws named in its environment, after checking that the process is one.
+- `littlepaws shoo`, run inside littlepaws, hides the pets; run again, it shows them where they were. Hidden, they do not age. It signals the littlepaws named in its environment, after checking that the process is one.
 
 Known limits:
 - A pet with no spot off the cursor's row and no room to walk stays where it is.
@@ -77,12 +77,13 @@ Known limits:
 
 ## The badge
 
-A two-letter `lp` at the top right shows that littlepaws is on, in orange while the pets show.
+A two-letter `lp` at the top right shows that littlepaws is on: orange while the pets show, grey while they are hidden.
 
 - It is two cells, drawn as a pet's are, so every injection rule holds for it.
 - It sits in the two cells before the last column, on the topmost row where both are blank and neither is the cursor's. With no such row it sits on the topmost row where both are sure, and covers text there.
 - It is placed at each look at the screen, at most 12 times a second.
 - A pet passes in front of it.
+- While the pets are hidden, littlepaws still frames output around the badge and still asks where the cursor is (rules 5 and 8).
 
 Known limits:
 - Text that reaches it is covered until the next look, at most a twelfth of a second.

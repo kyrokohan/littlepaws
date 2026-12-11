@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -451,63 +450,78 @@ func TestShoo(t *testing.T) {
 	}
 }
 
-// ToggleHide hides the pets and stops stepping them, moving or resting, output or not, until the
-// next one, which steps them at once.
+// ToggleHide hides the pets: the loop calls hide in place of step, at once and then on output, at
+// most once a tick, and nothing else. The next ToggleHide steps them at once, with none of the
+// time hidden.
 func TestToggleHides(t *testing.T) {
-	var rest atomic.Int64
-	steps, nudge := make(chan time.Duration, 100), make(chan struct{}, 1)
-	cmds, hid := make(chan control.Command), make(chan struct{}, 10)
+	steps, hides := make(chan time.Duration, 100), make(chan time.Time, 100)
+	nudge, cmds := make(chan struct{}, 1), make(chan control.Command)
+	// A moving cat, stepped every tick while shown.
 	go loop(func(dt time.Duration) time.Duration {
-		select {
-		case steps <- dt:
-		default:
-		}
-		return time.Duration(rest.Load())
-	}, func() { hid <- struct{}{} }, nudge, cmds)
-	hide := func(what string) {
+		steps <- dt
+		return 0
+	}, func() { hides <- time.Now() }, nudge, cmds)
+	look := func(what string) time.Time {
 		t.Helper()
-		<-steps
-		cmds <- control.ToggleHide
 		select {
-		case <-hid:
+		case at := <-hides:
+			return at
 		case <-time.After(2 * time.Second):
-			t.Fatalf("%s: not hidden", what)
+			t.Fatalf("%s: no look", what)
 		}
-		for len(steps) > 0 {
-			<-steps
-		}
+		return time.Time{}
+	}
+	none := func(what string) {
+		t.Helper()
 		select {
 		case <-steps:
 			t.Fatalf("%s: stepped while hidden", what)
+		case <-hides:
+			t.Fatalf("%s: looked with no output", what)
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
-	show := func(what string) {
-		t.Helper()
-		cmds <- control.ToggleHide
-		select {
-		case <-steps:
-		case <-time.After(2 * time.Second):
-			t.Fatalf("%s: not stepped once shown again", what)
-		}
+
+	<-steps
+	hiddenAt := time.Now()
+	cmds <- control.ToggleHide
+	look("hidden")
+	for len(steps) > 0 {
+		<-steps
 	}
+	none("after the hide")
 
-	hide("moving")
-	show("moving")
-
-	rest.Store(int64(10 * time.Second))
-	hide("resting")
 	nudge <- struct{}{}
-	select {
-	case <-steps:
-		t.Fatal("resting: output stepped it while hidden")
-	case <-time.After(150 * time.Millisecond):
-	}
+	first := look("output")
+	nudge <- struct{}{}
+	time.Sleep(10 * time.Millisecond)
+	// Taken, it holds the next look to a tick after the last; a third waits for that look.
+	nudge <- struct{}{}
+	time.Sleep(10 * time.Millisecond)
 	if len(nudge) != 1 {
-		t.Fatal("resting: the hidden loop took a nudge")
+		t.Fatal("the hidden loop took a nudge before its next look was due")
 	}
-	<-nudge
-	show("resting")
+	if gap := look("more output").Sub(first); gap < pet.Tick/2 {
+		t.Fatalf("two looks %v apart, want a tick", gap)
+	}
+	look("the waiting nudge")
+	none("after the output")
+
+	hidden := time.Since(hiddenAt)
+	cmds <- control.ToggleHide
+	select {
+	case dt := <-steps:
+		if dt >= hidden {
+			t.Fatalf("shown again, the pets aged %v: the %v hidden counted", dt, hidden)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("not stepped once shown again")
+	}
+	select {
+	case <-hides:
+		t.Fatal("looked as hidden once shown again")
+	default:
+	}
 }
 
 // terrain is a screen drawn in -debug-grid's alphabet: . blank, # text, ? unsure, @ the cursor on
@@ -563,7 +577,8 @@ func TestBadgeCells(t *testing.T) {
 }
 
 // Through the real overlay: the badge is listed before the cat, moves down when text reaches it,
-// is put back while the child has a saved cursor, and leaves the terminal as the child left it.
+// is put back while the child has a saved cursor, stays grey and alone once the pets are hidden,
+// and leaves the terminal as the child left it.
 func TestBadgeOnScreen(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "")
 	const cols, rows = 40, 12
@@ -575,35 +590,47 @@ func TestBadgeOnScreen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	badgeAt := func(y int) {
+	badgeAt := func(y int, fg uint8) {
 		t.Helper()
-		w.step(pet.Tick)
-		if want := badgeCells(nil, terrain(strings.Repeat(".", cols)), false); len(w.cells) < 2 ||
-			w.cells[0] != (overlay.Cell{X: want[0].X, Y: y, Glyph: 'l', FG: badgeShown, NoBG: true}) ||
-			w.cells[1] != (overlay.Cell{X: want[1].X, Y: y, Glyph: 'p', FG: badgeShown, NoBG: true}) {
-			t.Fatalf("want the badge first, on row %d: %+v", y, w.cells)
+		want := []overlay.Cell{{X: cols - 3, Y: y, Glyph: 'l', FG: fg, NoBG: true}, {X: cols - 2, Y: y, Glyph: 'p', FG: fg, NoBG: true}}
+		if len(w.cells) < 2 || !slices.Equal(w.cells[:2], want) {
+			t.Fatalf("want the badge first, on row %d in %d: %+v", y, fg, w.cells)
 		}
 	}
-	shows := func(what string, want bool) {
+	shows := func(what string, y int, want bool) {
 		t.Helper()
 		term.settled(t)
 		e := emulate(cols, rows, term.bytes())
 		defer e.Close()
-		if got := e.CellAt(cols-3, 1).Content == "l"; got != want {
+		if got := e.CellAt(cols-3, y).Content == "l"; got != want {
 			t.Fatalf("%s: the terminal shows the badge %t, want %t\n%s", what, got, want, e.String())
 		}
 	}
 
-	badgeAt(0)
-	child := strings.Repeat("#", cols-1) + "\r\n"
-	ov.Write([]byte(child))
-	badgeAt(1)
-	shows("after a full first line", true)
+	line := strings.Repeat("#", cols-1) + "\r\n"
+	w.step(pet.Tick)
+	badgeAt(0, badgeShown)
+	child := line
+	ov.Write([]byte(line))
+	w.step(pet.Tick)
+	badgeAt(1, badgeShown)
+	shows("after a full first line", 1, true)
 	ov.Write([]byte("\x1b7"))
-	shows("with a saved cursor", false)
+	shows("with a saved cursor", 1, false)
 	ov.Write([]byte("\x1b8"))
 	child += "\x1b7\x1b8"
-	shows("restored", true)
+	shows("restored", 1, true)
+
+	w.hide()
+	badgeAt(1, badgeHidden)
+	if len(w.cells) != 2 {
+		t.Fatalf("hidden, %d cells are shown, want the badge's 2", len(w.cells))
+	}
+	ov.Write([]byte(line))
+	child += line
+	w.hide()
+	badgeAt(2, badgeHidden)
+	shows("hidden, after another full line", 2, true)
 
 	if err := ov.Close(); err != nil {
 		t.Fatal(err)
