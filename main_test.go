@@ -120,3 +120,12 @@ func TestPosesInTerminalApp(t *testing.T) {
 		t.Error("half blocks under Terminal.app")
 	}
 }
+
+// -size n gives a cat n rows tall.
+func TestSizes(t *testing.T) {
+	for n, s := range sizes {
+		if s.H != 2*n {
+			t.Errorf("-size %d gives a cat %d half rows tall", n, s.H)
+		}
+	}
+}

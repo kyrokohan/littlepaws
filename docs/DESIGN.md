@@ -66,6 +66,7 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 - The art is text in the source of `internal/skin`: a letter is a pixel and a dot is see-through. Each skin maps its letters to fixed xterm-256 colours, 16 to 255, which no theme changes.
 - A pet's feet are a centred span of columns on its bottom edge, so a frame facing left, which is the mirror of the one facing right, stands on the same columns.
 - Poses: idle, walk, jump, fall, land, sit, sleep, startled.
+- The cat comes in two sizes, 3 rows tall (the default) and 4, picked with `-size`.
 - `littlepaws -poses` prints every frame.
 
 ## Extension points
