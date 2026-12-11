@@ -93,11 +93,11 @@ type result struct {
 // binary in mode as its child.
 func start(t *testing.T, mode string) *session {
 	t.Helper()
-	return startWith(t, mode, nil)
+	return startWith(t, mode, nil, nil)
 }
 
-// startWith is start with keys handed to Run.
-func startWith(t *testing.T, mode string, keys func(io.Writer) io.Writer) *session {
+// startWith is start with keys and closing handed to Run.
+func startWith(t *testing.T, mode string, keys func(io.Writer) io.Writer, closing func(s *session)) *session {
 	t.Helper()
 	outer, tty, err := openPTY()
 	if err != nil {
@@ -130,7 +130,11 @@ func startWith(t *testing.T, mode string, keys func(io.Writer) io.Writer) *sessi
 			s.mu.Lock()
 			s.sizes = append(s.sizes, fmt.Sprintf("%dx%d", cols, rows))
 			s.mu.Unlock()
-		}, keys)
+		}, keys, func() {
+			if closing != nil {
+				closing(s)
+			}
+		})
 		s.done <- result{status, err}
 	}()
 	return s
@@ -243,7 +247,7 @@ func TestUnreadInputDoesNotStallOutput(t *testing.T) {
 				f.Asked(true)
 				keys = f.To
 			}
-			s := startWith(t, "write", keys)
+			s := startWith(t, "write", keys, nil)
 			go s.outer.Write(bytes.Repeat([]byte("x"), payloadSize))
 			want := payload()
 			s.waitFor(t, "the payload", func(b []byte) bool { return len(b) >= len(want) })
@@ -272,6 +276,32 @@ func TestExitStatusPassesThrough(t *testing.T) {
 	s := start(t, "exit")
 	if status := s.wait(t); status != 7 {
 		t.Fatalf("status %d, want 7", status)
+	}
+}
+
+// closing runs while the terminal is still raw, so what it writes, the pets put back, goes out as
+// the relay sent everything else; the settings come back after it.
+func TestClosingRunsBeforeRestore(t *testing.T) {
+	raw := make(chan bool, 1)
+	s := startWith(t, "exit", nil, func(s *session) {
+		now, err := unix.IoctlGetTermios(int(s.tty.Fd()), ioctlGetTermios)
+		raw <- err == nil && *now != *s.before
+	})
+	s.wait(t)
+	select {
+	case r := <-raw:
+		if !r {
+			t.Error("closing ran with the settings restored")
+		}
+	default:
+		t.Fatal("closing did not run")
+	}
+	after, err := unix.IoctlGetTermios(int(s.tty.Fd()), ioctlGetTermios)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *after != *s.before {
+		t.Fatal("the settings were not restored after closing")
 	}
 }
 

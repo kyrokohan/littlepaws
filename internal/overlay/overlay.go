@@ -41,6 +41,7 @@ type Overlay struct {
 	lastIn    time.Time // when the child's output last came
 	inSeq     bool      // the bytes sent so far end inside a sequence, so nothing of ours may follow yet
 	closed    bool
+	left      bool  // the leave bytes went out, after the last frame
 	err       error // the terminal's first write error
 
 	// Rule 8: where the terminal's cursor is, asked so that a terminal that changed its screen by
@@ -263,8 +264,8 @@ func (o *Overlay) Show(cells []Cell) {
 	o.kick()
 }
 
-// Close sends what is queued, puts the pets back and draws no more. Writes after it pass
-// straight through.
+// Close sends what is queued, puts the pets back and draws no more, then leaves the terminal as a
+// shell expects it, once. Writes after it pass straight through.
 func (o *Overlay) Close() error {
 	o.mu.Lock()
 	o.closed = true
@@ -274,6 +275,14 @@ func (o *Overlay) Close() error {
 	<-o.done
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if !o.left {
+		o.left = true
+		b := o.track.appendLeave(nil)
+		o.parts = append(o.parts[:0], part{end: len(b)})
+		if _, err := o.term.Write(b); err != nil && o.err == nil {
+			o.err = err
+		}
+	}
 	return o.err
 }
 

@@ -23,7 +23,8 @@ const drainGrace = 250 * time.Millisecond
 // both ways until the child exits, restores in, and returns the child's exit status. Each chunk
 // of the child's output is one write to out. resized, if not nil, hears each new size. keys, if
 // not nil, is handed the pseudo-terminal and returns what the input is written to instead.
-func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int), keys func(io.Writer) io.Writer) (int, error) {
+// closing, if not nil, runs on every return once in is raw, before its settings are restored.
+func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int), keys func(io.Writer) io.Writer, closing func()) (int, error) {
 	master, slave, err := openPTY()
 	if err != nil {
 		return 0, err
@@ -52,6 +53,10 @@ func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int)
 		return 0, err
 	}
 	defer term.Restore(int(in.Fd()), saved)
+	if closing != nil {
+		// Deferred after the restore, so it runs before it: what it writes goes out raw.
+		defer closing()
+	}
 
 	err = cmd.Start()
 	slave.Close()
