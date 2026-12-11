@@ -21,6 +21,11 @@ const (
 	landTime   = 3 * Tick
 	typingGap  = 6 // columns: typing closer than this to a pet sends it away
 	calmTime   = 2 * time.Second
+	sitAfter   = 3 * time.Second  // into a rest, it sits
+	loafAfter  = 12 * time.Second // and then loafs
+	napOdds    = 4                // one rest in napOdds is a nap
+	napMin     = 30 * time.Second
+	napMax     = 90 * time.Second
 )
 
 // act is what a mind is doing.
@@ -50,6 +55,7 @@ type Mind struct {
 	cols   int           // columns still to stroll
 	tx, ty int           // where the crouch jumps to
 	calm   time.Duration // how long until typing near it can send it away again
+	rested time.Duration // how long the rest has lasted
 	rng    rand.PCG
 }
 
@@ -68,6 +74,7 @@ func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (M
 			m = m.rest()
 		}
 	case resting:
+		m.rested += dt
 		if m.left -= dt; m.left <= 0 {
 			m, p = m.choose(p, t, taken)
 		}
@@ -97,18 +104,29 @@ func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (M
 	return m.show(p), p
 }
 
-// Rest is how long the pet will stay as it is: the rest it has left, or 0 while it moves.
+// Rest is how long the pet will stay as it is: until it sits, loafs or ends its rest, or 0 while
+// it moves.
 func (m Mind) Rest() time.Duration {
 	if m.act != resting {
 		return 0
 	}
+	switch {
+	case m.rested < sitAfter:
+		return min(m.left, sitAfter-m.rested)
+	case m.rested < loafAfter:
+		return min(m.left, loafAfter-m.rested)
+	}
 	return m.left
 }
 
-// rest starts a rest of a random length.
+// rest starts a rest of a random length: one in napOdds a nap.
 func (m Mind) rest() Mind {
-	m.act = resting
-	m.left = restMin + time.Duration(m.rng.Uint64()%uint64(restMax-restMin+1))
+	m.act, m.rested = resting, 0
+	lo, hi := restMin, restMax
+	if m.rng.Uint64()%napOdds == 0 {
+		lo, hi = napMin, napMax
+	}
+	m.left = lo + time.Duration(m.rng.Uint64()%uint64(hi-lo+1))
 	return m
 }
 
@@ -178,6 +196,15 @@ func (m Mind) show(p Pet) Mind {
 		m.Pose = skin.Land
 	case strolling:
 		m.Pose, m.Frame = skin.Walk, p.X
+	case resting:
+		switch {
+		case m.rested >= loafAfter:
+			m.Pose = skin.Sleep
+		case m.rested >= sitAfter:
+			m.Pose = skin.Sit
+		default:
+			m.Pose = skin.Idle
+		}
 	default:
 		m.Pose = skin.Idle
 	}

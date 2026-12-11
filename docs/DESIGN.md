@@ -65,6 +65,8 @@ Each pet has a mind, stepped with the time gone by and what it senses: the terra
 
 - It falls in from the top, lands and rests.
 - After a rest of a few seconds it jumps to a better spot in reach, or strolls a few columns along its ground.
+- At rest it stands, sits after a few seconds, and loafs after a few more. One rest in four is a nap of half a minute or more.
+- A sitting or loafing pet does not move, so it writes nothing (rule 7).
 - It crouches before a jump and as it lands.
 - Its choices come from a seed set at start.
 - When you type with the cursor on its rows and a few columns away, it leaves: to a spot off the cursor's row, or along the ground away from the cursor.
