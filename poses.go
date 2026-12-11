@@ -15,12 +15,10 @@ import (
 var sheets = []struct {
 	name string
 	s    *skin.Skin
-}{{"cat", skin.Cat}, {"cat, 4 rows (draft)", skin.Cat4}}
+}{{"cat", skin.Cat}, {"cat, 5 rows (draft)", skin.Cat5}}
 
-const (
-	sheetCol  = 12 // columns a frame takes on the sheet, its label included
-	sheetBand = 6  // frames side by side
-)
+// sheetBand is how many frames go side by side: five of the widest skin fit in 80 columns.
+const sheetBand = 5
 
 // xterm gives each of the 256 palette colours its number back, which glonk does not.
 var xterm = func() map[engine.Color]uint8 {
@@ -48,6 +46,7 @@ func writePoses(w io.Writer) error {
 			out = append(out, '\n')
 		}
 		out = fmt.Appendf(out, "%s: %d by %d cells, standing on its middle %d columns\n", sh.name, s.W, s.H/2, s.FootR-s.FootL)
+		col := s.W + 2 // a frame and the gap after it, its label above
 		var frames []sheetFrame
 		for p := range skin.NumPoses {
 			n := s.Len(p)
@@ -64,18 +63,18 @@ func writePoses(w io.Writer) error {
 			frames = frames[len(band):]
 			var labels strings.Builder
 			for _, f := range band {
-				fmt.Fprintf(&labels, "%-*s", sheetCol, f.label)
+				fmt.Fprintf(&labels, "%-*s", col, f.label)
 			}
 			out = append(out, '\n')
 			out = append(out, strings.TrimRight(labels.String(), " ")...)
 			out = append(out, '\n')
-			fb, err := engine.NewFrameBuffer(len(band)*sheetCol, s.H/2)
+			fb, err := engine.NewFrameBuffer(len(band)*col, s.H/2)
 			if err != nil {
 				return err
 			}
 			c := fb.Canvas()
 			for j, f := range band {
-				s.Frame(f.p, f.i, false).Draw(c, j*sheetCol, 0)
+				s.Frame(f.p, f.i, false).Draw(c, j*col, 0)
 			}
 			c.Compose()
 			for y := range fb.Height() {
