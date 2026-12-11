@@ -215,6 +215,7 @@ func skipSession(t *testing.T, data []byte) {
 	sh.maxPending = 16 + s.next()%512
 	ref := cvt.NewEmulator(cols, rows)
 	ref.SetScrollbackSize(1)
+	re := relearn(ref)
 	restoreOnCSIu(ref)
 	noWrapLeftOnAltExit(ref)
 	go io.Copy(io.Discard, ref)
@@ -242,6 +243,7 @@ func skipSession(t *testing.T, data []byte) {
 			sh.Resize(cols, rows)
 			catchUp()
 			ref.Resize(cols, rows)
+			re.resize()
 		default:
 			tok := []byte(skipToken(&s, cols, rows))
 			for len(tok) > 0 {

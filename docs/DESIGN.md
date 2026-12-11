@@ -26,14 +26,20 @@ Text is ground. When the text under the pet goes away, after `clear` for example
    - the child has saved the cursor on this screen and not restored it (`ESC 7`, `CSI s`, `?1048`);
    - origin mode, insert mode, a line-drawing character set or an open hyperlink is in effect;
    - the cursor is at the right edge, where it may be waiting to wrap;
-   - the shadow may not match this screen: the window was resized, the terminal's cursor is on another row than the shadow's (rule 8), or the child used a sequence the emulator does not follow (shift-out line drawing, insert mode, next line, soft reset, the old `?47` screen switch). This ends at the next full clear of that screen. Re-syncing a resize without a clear comes with #8.
-7. With no pet moving and no output, littlepaws writes zero bytes, and sleeps until the next output, command or end of a pet's rest. With the pets hidden it sleeps until the next output or command. Output wakes it at most 12 times a second.
-8. Ask where the cursor is. A terminal can change its screen without telling any program: Cmd+K in Ghostty deletes the rows above the cursor. So a frame that draws a pet or the badge ends with a cursor position request (`CSI 6 n`) when it leaves none of the child's output waiting, no request of littlepaws' is unanswered, and it carries no output or the first output after a pause. A still pet and a flood ask nothing. The answer is used only if nothing was written since the request.
+   - the shadow may not match this screen: the terminal's cursor is on another row than the shadow's (rule 8), or the child used a sequence the emulator does not follow (shift-out line drawing, insert mode, next line, soft reset, the old `?47` screen switch). This ends at the next full clear of that screen;
+   - the window was resized: until rule 9 has this screen again, and for a quarter of a second after the last resize.
+7. With no pet moving and no output, littlepaws writes zero bytes, and sleeps until the next output, command or end of a pet's rest. With the pets hidden it sleeps until the next output or command. Output wakes it at most 12 times a second. The one exception is rule 9's request after a resize: four bytes, once.
+8. Ask where the cursor is. A terminal can change its screen without telling any program: Cmd+K in Ghostty deletes the rows above the cursor. So a frame that draws a pet or the badge ends with a cursor position request (`CSI 6 n`) when it leaves none of the child's output waiting, no request of littlepaws' is unanswered, and it carries no output or the first output after a pause. A still pet and a flood ask nothing. The answer is used only if nothing was written since the request. Rule 9 sends one more, alone, after a resize.
    - The same row as the shadow's: nothing happens.
    - The top row, with the shadow's cursor lower and the column as expected: the terminal cleared to the cursor. The shadow drops the rows above its cursor. The next frame writes the shadow's text into every cell a pet or the badge touched since the last matching answer, and into the cells the terminal moved those to.
    - Any other row: rule 6.
 
    The answer arrives with your keys. `internal/input` takes it out and nothing else. It keeps the order in which littlepaws and the child asked, and passes the child's own answers on untouched. While no answer is awaited it does not look at input. A terminal that never answers is asked once.
+9. Forget the screen after a resize. A terminal wraps its lines again and moves its rows when the window changes size, before any program hears of it, and does not say how. So what was drawn then is not put back, where other text may now be, and the shadow starts again from a point where its cursor is the terminal's:
+   - the child's first cursor position (`CSI H` or `CSI f`) after the resize, which a full-screen program sends when it paints again; or
+   - the terminal's answer to a cursor position request, sent alone once the window has kept its size for a quarter of a second and the child has been quiet. The shadow's cursor moves to the answer. It is used only if nothing was written since the request and it is not in the last two columns.
+
+   From that point every cell is unsure until the child writes or erases it, so pets and the badge come back where the screen has been drawn since. A screen that was fully cleared since the resize and is still blank stays known. A screen that was not showing at the resize starts again when it shows.
 
 Pets and the badge never use the last column, where a character leaves the cursor waiting to wrap. At start, littlepaws scrolls the terminal's old screen into scrollback, so the terminal and the blank shadow agree. Pets show on the alternate screen too (vim, less, htop). This relies on the terminal keeping a saved cursor per screen, as Ghostty and xterm do, so frames there leave the shell's alone.
 
@@ -45,6 +51,8 @@ Known limits:
 - Selecting text under a pet copies the pet's blocks, and a moving pet can clear a selection.
 - A terminal can change its screen by itself. littlepaws catches a clear to the cursor (Cmd+K in Ghostty). For about a frame a pet may put back old text, which is then repaired. Not caught: a clear while the pet is still, followed by a whole line of output before any key is echoed, and a clear while output is pouring. Pets then hide until the next full clear, and a leftover can stay until it scrolls off.
 - For a few milliseconds after each request, a key with the shape of the answer (a modified F3 in the old encoding) is taken for it.
+- What was drawn when the window changed size stays where the terminal moved it, until that text is drawn again or scrolls off: at most one pet and one `lp` for each resize. If its row scrolled off the top, it is in scrollback.
+- After a resize at a shell prompt, pets and the badge return on the rows printed since. Until the old rows have scrolled off, the badge sits below them. A line printed over an old row is known only as far as it reaches, so on a screen that is not full they may stay away until it fills, unless the shell erases its prompt's row.
 
 ## How pets stand
 

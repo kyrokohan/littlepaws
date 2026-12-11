@@ -353,3 +353,60 @@ func TestKindsAgreesWithAt(t *testing.T) {
 		s.Close()
 	}
 }
+
+// Forget puts the cursor where the terminal answered it is, and makes every cell unsure until the
+// child writes it; inside a sequence it changes nothing.
+func TestForget(t *testing.T) {
+	s := New(10, 3)
+	defer s.Close()
+	s.Write([]byte("hello\r\nworld"))
+	s.Resize(10, 3)
+	if !s.Forget(0, 1) {
+		t.Fatal("Forget refused on the ground")
+	}
+	if got, want := mask(t, s), "??????????\n@?????????\n??????????\n"; got != want {
+		t.Errorf("after Forget:\n%swant\n%s", got, want)
+	}
+	s.Write([]byte("abc"))
+	if got, want := mask(t, s), "??????????\n###@??????\n??????????\n"; got != want {
+		t.Errorf("after three characters:\n%swant\n%s", got, want)
+	}
+	s.Write([]byte("\x1b["))
+	before := mask(t, s)
+	if s.Forget(5, 2) {
+		t.Error("Forget went ahead inside a sequence")
+	}
+	if got := mask(t, s); got != before {
+		t.Errorf("a refused Forget changed the screen:\n%swas\n%s", got, before)
+	}
+}
+
+// After a resize the shadow forgets the screen at the child's first cursor position, where both
+// cursors are on one cell, and only there; a screen fully cleared since and still blank is kept.
+func TestForgetsAtFirstPosition(t *testing.T) {
+	for _, tc := range []struct{ name, pre, out, want string }{
+		{"only what follows the position is known", "", "\rab\x1b[3;1Hcd",
+			"??????????\n??????????\n##@???????\n"},
+		{"a second position forgets nothing", "", "\x1b[3;1Hcd\x1b[1;1Hef",
+			"##@???????\n??????????\n##????????\n"},
+		{"cleared and still blank is kept", "", "\x1b[2J\x1b[3J\x1b[H",
+			"@.........\n..........\n..........\n"},
+		{"cleared then written is not", "", "\x1b[2Jab\x1b[H",
+			"@?????????\n??????????\n??????????\n"},
+		{"each screen on its own", "\x1b[?1049h", "\x1b[H\x1b[?1049l\x1b[f",
+			"@?????????\n??????????\n??????????\n"},
+		{"the alternate screen entered after is blank", "", "\x1b[?1049h\x1b[2;1Hab",
+			"..........\n##@.......\n..........\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(10, 3)
+			defer s.Close()
+			s.Write([]byte("one\r\ntwo" + tc.pre))
+			s.Resize(10, 3)
+			s.Write([]byte(tc.out))
+			if got := mask(t, s); got != tc.want {
+				t.Errorf("got\n%swant\n%s", got, tc.want)
+			}
+		})
+	}
+}

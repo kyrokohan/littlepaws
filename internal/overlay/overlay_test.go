@@ -681,7 +681,18 @@ func TestMovesInOneFrame(t *testing.T) {
 	r.close()
 }
 
-func TestResizeHidesUntilCleared(t *testing.T) {
+// resize changes the size of the terminal and of the overlay's. cvt wraps no line again, so what
+// a terminal would move, a test writes into ref and got itself.
+func (r *rig) resize(cols, rows int) {
+	r.ref.Resize(cols, rows)
+	r.got.Resize(cols, rows)
+	r.ov.Resize(cols, rows)
+	r.lax = true // a pet drawn before the resize stays behind, as on a real terminal
+}
+
+// After a resize, pets return once the child has sent a cursor position and the window has kept
+// its size for the settle, on the cells written since (rule 9).
+func TestResizeReturnsAtAPosition(t *testing.T) {
 	r := shown(t, 10, 2)
 	r.ov.Resize(20, 6)
 	r.ov.Show(block(11, 2))
@@ -689,19 +700,176 @@ func TestResizeHidesUntilCleared(t *testing.T) {
 	if r.frames != 2 {
 		t.Fatal("a resize to the same size hid the block")
 	}
-	r.lax = true // the block drawn before the resize stays behind, as on a real terminal
-	r.ov.Resize(30, 6)
-	r.wait()
+	r.resize(30, 6)
 	r.ov.Show(block(12, 2))
-	r.step()
-	if r.frames != 2 {
-		t.Fatal("drew after a resize")
-	}
 	r.outs(clear)
-	r.wait()
+	// Played on now, so the writer's next wake is the resize's alone.
+	r.ov.shadow.Sync()
+	if _, next, _ := r.ov.step(); r.shows(12, 2) || next != settle {
+		t.Fatalf("before the settle: shown %t, the writer sleeps %v, want %v", r.shows(12, 2), next, settle)
+	}
+	r.now = r.now.Add(settle)
 	r.step()
-	if r.frames != 3 || !r.shows(12, 2) {
-		t.Fatal("did not draw after a clear")
+	if !r.shows(12, 2) {
+		t.Fatal("did not draw after a clear once the resize settled")
+	}
+	r.resize(25, 6)
+	r.outs("\x1b[Hab")
+	r.now = r.now.Add(settle)
+	r.ov.Show(append(block(0, 0), block(5, 3)...))
+	r.step()
+	if !r.shows(0, 0) || !r.shows(1, 0) || r.shows(5, 3) {
+		t.Fatalf("over what was written since the position: %t %t; elsewhere: %t", r.shows(0, 0), r.shows(1, 0), r.shows(5, 3))
+	}
+}
+
+// With the child quiet after a resize and no position, one request goes alone, once the settle
+// and the hush have passed and no other state of rule 6 holds.
+func TestResizeAsksOnceQuiet(t *testing.T) {
+	r := shown(t, 10, 2)
+	r.listen()
+	select {
+	case <-r.ov.wake:
+	default:
+	}
+	r.resize(30, 6)
+	if len(r.ov.wake) == 0 {
+		t.Fatal("a resize did not wake the writer, which must ask when the child stays quiet")
+	}
+	r.outs("$ ")
+	r.ov.shadow.Sync()
+	if _, next, _ := r.ov.step(); r.ourAsks != 0 || next != settle {
+		t.Fatalf("before the settle: %d requests, the writer sleeps %v, want %v", r.ourAsks, next, settle)
+	}
+	r.now = r.now.Add(settle - time.Millisecond)
+	r.outs("x")
+	r.ov.shadow.Sync()
+	r.now = r.now.Add(time.Millisecond)
+	if _, next, _ := r.ov.step(); r.ourAsks != 0 || next != hush-time.Millisecond {
+		t.Fatalf("1 ms after output: %d requests, the writer sleeps %v", r.ourAsks, next)
+	}
+	r.now = r.now.Add(hush)
+	r.step()
+	if r.ourAsks != 1 || string(r.last) != "\x1b[6n" {
+		t.Fatalf("%d requests, the last write %q, want the request alone", r.ourAsks, r.last)
+	}
+	r.step()
+	if r.ourAsks != 1 {
+		t.Fatal("asked again with one open")
+	}
+
+	r = shown(t, 10, 2)
+	r.listen()
+	r.resize(30, 6)
+	r.outs("\x1b7")
+	r.now = r.now.Add(time.Second)
+	r.step()
+	if r.ourAsks != 0 {
+		t.Fatal("asked with the child's cursor saved")
+	}
+	r.outs("\x1b8")
+	r.now = r.now.Add(hush)
+	r.step()
+	if r.ourAsks != 1 {
+		t.Fatal("did not ask once the child restored its cursor")
+	}
+
+	r = shown(t, 10, 2)
+	r.resize(30, 6)
+	r.now = r.now.Add(time.Second)
+	r.step()
+	if r.frames != 1 || r.ov.open || r.ov.failure != nil {
+		t.Fatalf("asked with no one to take the answer: %v", r.ov.failure)
+	}
+}
+
+// The answer to rule 9's request is where the shadow starts again: its cursor moves there and
+// every cell is unsure until written or erased. It is dropped after output, or in the last two
+// columns.
+func TestResizeAnswer(t *testing.T) {
+	r := shown(t, 10, 2)
+	r.listen()
+	r.resize(30, 6)
+	// The terminal moved its text and its cursor down, telling no one.
+	r.ref.Write([]byte("\x1b[4;1H"))
+	r.got.Write([]byte("\x1b[4;1H"))
+	r.now = r.now.Add(time.Second)
+	r.step()
+	r.answer()
+	if x, y := r.ov.shadow.Cursor(); x != 0 || y != 3 || r.ov.track.resized[0] {
+		t.Fatalf("after the answer: the shadow's cursor %d,%d, want 0,3; resized %t", x, y, r.ov.track.resized[0])
+	}
+	if r.ov.shadow.At(0, 0) != screen.Unsure || r.ov.shadow.At(5, 5) != screen.Unsure {
+		t.Fatal("the shadow kept cells it had before the answer")
+	}
+	r.outs("\r\x1b[J")
+	r.ov.Show(append(block(4, 1), block(4, 4)...))
+	r.step()
+	if r.shows(4, 1) || !r.shows(4, 4) {
+		t.Fatalf("above the erase: %t, below it: %t", r.shows(4, 1), r.shows(4, 4))
+	}
+
+	r = shown(t, 10, 2)
+	r.listen()
+	r.resize(30, 6)
+	r.now = r.now.Add(time.Second)
+	r.step()
+	r.outs("y")
+	<-r.ov.wake
+	r.answer()
+	if !r.ov.track.resized[0] {
+		t.Fatal("took an answer that output crossed")
+	}
+	if len(r.ov.wake) == 0 {
+		t.Fatal("the writer was not woken for the request that waited on the answer")
+	}
+	r.step()
+	r.now = r.now.Add(hush)
+	r.step()
+	if r.ourAsks != 2 {
+		t.Fatalf("%d requests after the next quiet, want 2", r.ourAsks)
+	}
+
+	r = shown(t, 10, 2)
+	r.listen()
+	r.resize(30, 6)
+	r.ref.Write([]byte("\x1b[1;29H"))
+	r.got.Write([]byte("\x1b[1;29H"))
+	r.now = r.now.Add(time.Second)
+	r.step()
+	r.answer()
+	r.step()
+	r.now = r.now.Add(time.Second)
+	r.step()
+	if !r.ov.track.resized[0] || r.ourAsks != 1 {
+		t.Fatalf("an answer in the last two columns: resized %t, %d requests", r.ov.track.resized[0], r.ourAsks)
+	}
+	r.outs("z")
+	r.now = r.now.Add(hush)
+	r.step()
+	if r.ourAsks != 2 {
+		t.Fatal("did not ask again after output")
+	}
+
+	r = shown(t, 10, 2)
+	r.listen()
+	r.outs("\x1b[?1049h")
+	r.step()
+	r.answer()     // rule 8's, as the block is drawn on the alternate screen
+	r.ov.Show(nil) // so that rule 8 asks nothing more
+	before := r.ourAsks
+	r.resize(30, 6)
+	r.outs(clear)
+	r.now = r.now.Add(time.Second)
+	r.step()
+	if r.ourAsks != before {
+		t.Fatal("asked on an alternate screen the child had cleared")
+	}
+	r.outs("\x1b[?1049l")
+	r.now = r.now.Add(hush)
+	r.step()
+	if r.ourAsks != before+1 {
+		t.Fatal("did not ask for the main screen once it showed")
 	}
 }
 
