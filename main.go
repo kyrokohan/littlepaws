@@ -58,7 +58,7 @@ func run() int {
 		return 2
 	}
 
-	if os.Getenv(envPID) != "" {
+	if _, ok := running(); ok {
 		fmt.Fprintln(os.Stderr, "littlepaws: already running in this terminal")
 		return 1
 	}
@@ -279,11 +279,10 @@ func commands() <-chan control.Command {
 }
 
 // shoo hides or shows the pets of the littlepaws this shell runs in, and returns the status to
-// leave with. It checks that the process named in the environment is a littlepaws first: the name
-// can outlive it, as in a tmux server started inside one, and SIGUSR2 ends most programs.
+// leave with.
 func shoo() int {
-	pid, err := strconv.Atoi(os.Getenv(envPID))
-	if err != nil || pid <= 0 || !isLittlepaws(pid) {
+	pid, ok := running()
+	if !ok {
 		fmt.Fprintln(os.Stderr, "littlepaws: not running in this terminal")
 		return 1
 	}
@@ -292,6 +291,16 @@ func shoo() int {
 		return 1
 	}
 	return 0
+}
+
+// running returns the littlepaws named in the environment, if that process is one. The name can
+// outlive it, as in a tmux server started inside one, and SIGUSR2 ends most programs.
+func running() (int, bool) {
+	pid, err := strconv.Atoi(os.Getenv(envPID))
+	if err != nil || pid <= 0 || !isLittlepaws(pid) {
+		return 0, false
+	}
+	return pid, true
 }
 
 // isLittlepaws reports whether process pid runs a program of this one's name.
