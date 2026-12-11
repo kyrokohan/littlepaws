@@ -83,6 +83,7 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 - A cell with one pixel of the pet is a half block on the terminal's own background, so that cell loses its character while the pet is there. A cell with no pixel is not drawn, and its text shows.
 - A walking pet shows the walk frame of its column, so its legs follow distance, and it faces the way it moves.
 - The cat comes in two sizes, 3 rows tall (the default) and 4, picked with `-size`.
+- Terminal.app is not supported. littlepaws runs there, and glonk draws the pets in whole cells, but nothing is checked or fixed for it.
 - `littlepaws -poses` prints every frame.
 
 ## Extension points
