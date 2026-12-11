@@ -24,6 +24,9 @@ import (
 // envPID names the running littlepaws in its shell's environment, so a second one refuses.
 const envPID = "LITTLEPAWS_PID"
 
+// sizes are the cats -size picks from, by how many rows tall they are.
+var sizes = map[int]*skin.Skin{3: skin.Cat, 4: skin.Cat4}
+
 func main() { os.Exit(run()) }
 
 // run starts the user's shell through the relay and returns the exit status to leave with.
@@ -31,9 +34,15 @@ func run() int {
 	debugGrid := flag.String("debug-grid", "", "on SIGUSR1, write what the shadow screen sees (no characters) to `file`")
 	bare := flag.Bool("bare", false, "relay only, with no shadow screen and no pets: the baseline for timing")
 	poses := flag.Bool("poses", false, "print every frame of every pet, and leave")
+	size := flag.Int("size", 3, "how many rows tall the cat is: 3 or 4")
 	flag.Parse()
 	if *poses {
 		return exit(0, writePoses(os.Stdout))
+	}
+	cat, ok := sizes[*size]
+	if !ok {
+		fmt.Fprintln(os.Stderr, "littlepaws: -size is 3 or 4")
+		return 2
 	}
 
 	if os.Getenv(envPID) != "" {
@@ -68,7 +77,7 @@ func run() int {
 	// The terminal's answers to the overlay's cursor requests come back with the keys.
 	keys := input.New(ov.CursorAt)
 	ov.Ask(keys.Asked)
-	go testBox(ov, shadow)
+	go testBox(ov, shadow, cat)
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To)
 	ov.Close()
 	return exit(status, err)
@@ -83,17 +92,16 @@ func exit(status int, err error) int {
 	return status
 }
 
-// testBox runs a magenta box the cat's size on the pets' physics, the stand-in until #6 brings
+// testBox runs a magenta box the size of cat s on the pets' physics, the stand-in until #6 brings
 // the cat: it falls in, paces, rests two seconds and leaps to the best spot when there is a
 // better one than where it is.
-func testBox(ov *overlay.Overlay, shadow *screen.Screen) {
+func testBox(ov *overlay.Overlay, shadow *screen.Screen, s *skin.Skin) {
 	const (
 		tick  = time.Second / 12
 		rest  = 2 * time.Second
 		speed = 6.0 // columns a second
 	)
 	cols, _ := shadow.Size()
-	s := skin.Cat
 	p := pet.Pet{X: max(cols/2-s.W/2, 0), W: s.W, H: s.H, FootL: s.FootL, FootR: s.FootR, Air: true}
 	var (
 		t     pet.Terrain
