@@ -5,11 +5,9 @@ package skin
 var catPalette = palette{
 	'o': 215, // coat
 	'd': 173, // stripes, tail tip, closed eyes
-	'w': 255, // muzzle, paws (3 rows), eye shine (5 rows)
+	'w': 255, // muzzle, paws
 	'k': 16,  // eyes
 	'p': 211, // nose
-	'c': 230, // muzzle, chest, paws (5 rows)
-	'e': 217, // inside the ears, cheeks (5 rows)
 }
 
 // Cat is the first cat: 10 columns by 3 rows, its feet the middle 4 columns.
@@ -77,100 +75,84 @@ const (
 		....ww....`
 )
 
-// Cat5 is a draft of the cat 5 rows tall, with more to its face, to compare with Cat: the size
-// not picked is deleted.
-var Cat5 = build(14, 10, 4, 10, catPalette, [NumPoses][]string{
-	Idle: {cat5Idle},
-	Walk: {cat5Idle, cat5Step},
+// Cat4 is a draft of the cat 4 rows tall, drawn as Cat is, to compare with it: the size not
+// picked is deleted.
+var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
+	Idle: {cat4Idle},
+	Walk: {cat4Idle, cat4Step},
 	Jump: {`
-		......o......o
-		......oe....eo
-		......oooddooo
-		dd....okwookwo
-		.oo...okkookko
-		..ododoeoppoeo
-		..oooooocccco.
-		..oooooocccoo.
-		.cooooooooooc.
-		cc..........cc`},
+		.....o.....o
+		.....oo...oo
+		.....ooooooo
+		do...ookokoo
+		.oodooowpwoo
+		..ooooooooow
+		.oooooooooo.
+		.w..........`},
 	Fall: {`
-		d.....o......o
-		o.....oe....eo
-		o.....oooddooo
-		o.....okwookwo
-		.o....okkookko
-		..ododoeoppoeo
-		..oooooocccco.
-		..oooooocccoo.
-		.oooooooooooo.
-		.c.c......c.c.`},
+		d....o.....o
+		o....oo...oo
+		o....ooooooo
+		o....ookokoo
+		.oodooowpwoo
+		.oooooooooo.
+		.oooooooooo.
+		.w.w....w.w.`},
 	Land: {`
-		..............
-		......o......o
-		......oe....eo
-		......oooddooo
-		d.....okwookwo
-		.o....okkookko
-		.ooddooeoppoeo
-		.ooooooocccco.
-		.ooooooocccooo
-		ccoooooooooocc`},
+		............
+		.....o.....o
+		.....oo...oo
+		.....ooooooo
+		d....ookokoo
+		.oodooowpwoo
+		.oooooooooo.
+		.owwoooowwo.`},
 	Sit: {`
-		......o......o
-		......oe....eo
-		......oooddooo
-		......okwookwo
-		.....ookkookko
-		...ooooeoppoeo
-		..oooooocccco.
-		.ooooooocccoo.
-		.ooooooocccoo.
-		ddooooocc.cc..`},
+		.....o.....o
+		.....oo...oo
+		.....ooooooo
+		.....ookokoo
+		....ooowpwoo
+		...oooooooo.
+		..ooooooooo.
+		.dooooow.w..`},
 	Sleep: {`
-		..............
-		..............
-		..............
-		..............
-		......o......o
-		......oe....eo
-		..oooooooddooo
-		.oododokkookko
-		.ooooooeoppoeo
-		dddoooocccccco`},
+		............
+		............
+		............
+		....o.....o.
+		....oo...oo.
+		..ooooooooo.
+		..oooododoo.
+		.ddooowpwoo.`},
 	Startled: {`
-		dd....o......o
-		od....oe....eo
-		oo....oooddooo
-		.o.oo.okwookwo
-		.ooooookkookko
-		..oddooeoppoeo
-		..oooooocccco.
-		..oo..oocco...
-		..o..o..o..o..
-		..c..c..c..c..`},
+		d....o.....o
+		d....oo...oo
+		d.oo.ooooooo
+		dooooookokoo
+		.oooooowpwoo
+		..oooooooo..
+		...o.o..o.o.
+		...w.w..w.w.`},
 })
 
 const (
-	cat5Idle = `
-		......o......o
-		......oe....eo
-		d.....oooddooo
-		o.....okwookwo
-		.o....okkookko
-		..ododoeoppoeo
-		..oooooocccco.
-		..oooooocccoo.
-		..ooooooooooo.
-		..cc.cc..cc...`
-	cat5Step = `
-		......o......o
-		.d....oe....eo
-		o.....oooddooo
-		o.....okwookwo
-		.o....okkookko
-		..ododoeoppoeo
-		..oooooocccco.
-		..oooooocccoo.
-		..ooooooooooo.
-		...cc.cc.cc...`
+	cat4Idle = `
+		.....o.....o
+		.....oo...oo
+		d....ooooooo
+		o....ookokoo
+		.oodooowpwoo
+		..ooooooooo.
+		..ooooooooo.
+		...ww...ww..`
+	cat4Step = `
+		.....o.....o
+		.....oo...oo
+		.....ooooooo
+		d....ookokoo
+		ooodooowpwoo
+		..ooooooooo.
+		..ooooooooo.
+		....ww.ww...`
 )
