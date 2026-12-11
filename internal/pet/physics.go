@@ -1,6 +1,6 @@
-// Package pet moves pets over the screen: where a pet may stand, and how it walks, falls, lands
-// and jumps. It sees which cells are blank, text or unsure, never the text itself, and it reads
-// no clock: time comes in as an argument.
+// Package pet moves pets over the screen: where a pet may stand, how it walks, falls, lands and
+// jumps, and what it chooses to do. It sees which cells are blank, text or unsure, never the text
+// itself, and it reads no clock: time comes in as an argument.
 package pet
 
 import (

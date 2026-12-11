@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-// tick is the stand-in's frame time, the clock every test moves by.
-const tick = time.Second / 12
+// tick is the clock every test moves by.
+const tick = Tick
 
-// cat is the pet the tests use: the stand-in's size, 10 columns by 3 rows, its feet the middle 4.
+// cat is the pet the tests use: skin.Cat's size, 10 columns by 3 rows, its feet the middle 4.
 func cat() Pet { return Pet{W: 10, H: 6, FootL: 3, FootR: 7} }
 
 // m joins the rows of a map.
