@@ -7,10 +7,10 @@ var catPalette = palette{
 	'd': 173, // stripes, tail tip, closed eyes
 	'w': 255, // muzzle, paws
 	'k': 16,  // eyes
-	'p': 211, // nose
+	'p': 211, // nose, inside the ears (4 rows)
 }
 
-// Cat is the first cat: 10 columns by 3 rows, its feet the middle 4 columns.
+// Cat is the cat 3 rows tall, the default: 10 columns, its feet the middle 4 columns.
 var Cat = build(10, 6, 3, 7, catPalette, [NumPoses][]string{
 	Idle: {catIdle},
 	Walk: {catIdle, catStep},
@@ -75,14 +75,13 @@ const (
 		....ww....`
 )
 
-// Cat4 is a draft of the cat 4 rows tall, drawn as Cat is, to compare with it: the size not
-// picked is deleted.
+// Cat4 is the cat 4 rows tall, drawn as Cat is, with pink inside its ears.
 var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 	Idle: {cat4Idle},
 	Walk: {cat4Idle, cat4Step},
 	Jump: {`
 		.....o.....o
-		.....oo...oo
+		.....op...po
 		.....ooooooo
 		do...ookokoo
 		.oodooowpwoo
@@ -91,7 +90,7 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 		.w..........`},
 	Fall: {`
 		d....o.....o
-		o....oo...oo
+		o....op...po
 		o....ooooooo
 		o....ookokoo
 		.oodooowpwoo
@@ -101,7 +100,7 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 	Land: {`
 		............
 		.....o.....o
-		.....oo...oo
+		.....op...po
 		.....ooooooo
 		d....ookokoo
 		.oodooowpwoo
@@ -109,7 +108,7 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 		.owwoooowwo.`},
 	Sit: {`
 		.....o.....o
-		.....oo...oo
+		.....op...po
 		.....ooooooo
 		.....ookokoo
 		....ooowpwoo
@@ -121,13 +120,13 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 		............
 		............
 		....o.....o.
-		....oo...oo.
+		....op...po.
 		..ooooooooo.
 		..oooododoo.
 		.ddooowpwoo.`},
 	Startled: {`
 		d....o.....o
-		d....oo...oo
+		d....op...po
 		d.oo.ooooooo
 		dooooookokoo
 		.oooooowpwoo
@@ -139,7 +138,7 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 const (
 	cat4Idle = `
 		.....o.....o
-		.....oo...oo
+		.....op...po
 		d....ooooooo
 		o....ookokoo
 		.oodooowpwoo
@@ -148,7 +147,7 @@ const (
 		...ww...ww..`
 	cat4Step = `
 		.....o.....o
-		.....oo...oo
+		.....op...po
 		.....ooooooo
 		d....ookokoo
 		ooodooowpwoo
