@@ -94,6 +94,15 @@ Known limits:
 - Copying the badge's row copies `lp` with it.
 - Its letters are ASCII, which a character set can redraw. Rule 6 covers line drawing and shift-out; a set reached by a single shift, or through G2 or G3, is not followed.
 
+## Starting and leaving
+
+- littlepaws refuses to start inside itself: when `LITTLEPAWS_PID`, which it sets for its shell, names a littlepaws that is running.
+- `ssh host` inside littlepaws needs nothing on the host.
+
+Known limits:
+- A tmux server keeps the `LITTLEPAWS_PID` it was started with. A pane that names a littlepaws still running elsewhere is refused, and `shoo` there reaches that one. `set -ga update-environment LITTLEPAWS_PID` in `tmux.conf` gives new panes the name from the terminal tmux was last attached from.
+- Inside tmux, programs draw lines with shift-out and move with `ESC E`, so pets hide in them until the next full clear (rule 6).
+
 ## How pets look
 
 A skin is a set of pictures, one for each frame of each pose, all the same size: W columns by H half rows. A pixel is one column by one half row, so a cell holds two, drawn with a half-block character.

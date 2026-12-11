@@ -411,6 +411,58 @@ func TestLoopSleepsUntilNudged(t *testing.T) {
 	}
 }
 
+// A name left in the environment stops a start only while it names a running littlepaws: a tmux
+// server keeps the name of the littlepaws it was started in.
+func TestRunning(t *testing.T) {
+	t.Setenv(envPID, "")
+	if _, ok := running(); ok {
+		t.Error("running with no littlepaws named")
+	}
+	sleep := exec.Command("sleep", "30")
+	if err := sleep.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer sleep.Process.Kill()
+	t.Setenv(envPID, strconv.Itoa(sleep.Process.Pid))
+	if _, ok := running(); ok {
+		t.Error("running with sleep named")
+	}
+	sleep.Process.Kill()
+	sleep.Wait()
+	if _, ok := running(); ok {
+		t.Error("running with a process gone named")
+	}
+	t.Setenv(envPID, strconv.Itoa(os.Getpid()))
+	if pid, ok := running(); !ok || pid != os.Getpid() {
+		t.Errorf("running = %d, %v with this test, a program of its own name, named", pid, ok)
+	}
+}
+
+// littlepaws starts under a name left behind, and refuses under a running littlepaws's. It runs
+// itself again as littlepaws, with no terminal: past the check, the start ends for want of one.
+func TestStartsUnderAStaleName(t *testing.T) {
+	if os.Getenv("LITTLEPAWS_TEST_RUN") == "1" {
+		os.Args = os.Args[:1]
+		os.Exit(run())
+	}
+	sleep := exec.Command("sleep", "30")
+	if err := sleep.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer sleep.Process.Kill()
+	for _, c := range []struct {
+		pid  int
+		want string
+	}{{sleep.Process.Pid, "needs a terminal"}, {os.Getpid(), "already running"}} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestStartsUnderAStaleName$")
+		cmd.Env = append(os.Environ(), "LITTLEPAWS_TEST_RUN=1", envPID+"="+strconv.Itoa(c.pid))
+		out, _ := cmd.CombinedOutput()
+		if !strings.Contains(string(out), c.want) {
+			t.Errorf("named %d: %q, want %q", c.pid, out, c.want)
+		}
+	}
+}
+
 // littlepaws shoo signals only a littlepaws: the process named in the environment, once its name
 // is checked.
 func TestShoo(t *testing.T) {
