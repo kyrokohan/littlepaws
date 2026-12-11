@@ -7,7 +7,8 @@ var catPalette = palette{
 	'd': 173, // stripes, tail tip, closed eyes
 	'w': 255, // muzzle, paws
 	'k': 16,  // eyes
-	'p': 211, // nose, inside the ears (4 rows)
+	'p': 211, // nose
+	'e': 130, // inside the ears (4 rows)
 }
 
 // Cat is the cat 3 rows tall, the default: 10 columns, its feet the middle 4 columns.
@@ -75,13 +76,13 @@ const (
 		....ww....`
 )
 
-// Cat4 is the cat 4 rows tall, drawn as Cat is, with pink inside its ears.
+// Cat4 is the cat 4 rows tall, drawn as Cat is, with brown inside its ears.
 var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 	Idle: {cat4Idle},
 	Walk: {cat4Idle, cat4Step},
 	Jump: {`
 		.....o.....o
-		.....op...po
+		.....eo...oe
 		.....ooooooo
 		do...ookokoo
 		.oodooowpwoo
@@ -90,7 +91,7 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 		.w..........`},
 	Fall: {`
 		d....o.....o
-		o....op...po
+		o....eo...oe
 		o....ooooooo
 		o....ookokoo
 		.oodooowpwoo
@@ -100,7 +101,7 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 	Land: {`
 		............
 		.....o.....o
-		.....op...po
+		.....eo...oe
 		.....ooooooo
 		d....ookokoo
 		.oodooowpwoo
@@ -108,7 +109,7 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 		.owwoooowwo.`},
 	Sit: {`
 		.....o.....o
-		.....op...po
+		.....eo...oe
 		.....ooooooo
 		.....ookokoo
 		....ooowpwoo
@@ -120,13 +121,13 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 		............
 		............
 		....o.....o.
-		....op...po.
+		....eo...oe.
 		..ooooooooo.
 		..oooododoo.
 		.ddooowpwoo.`},
 	Startled: {`
 		d....o.....o
-		d....op...po
+		d....eo...oe
 		d.oo.ooooooo
 		dooooookokoo
 		.oooooowpwoo
@@ -138,7 +139,7 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 const (
 	cat4Idle = `
 		.....o.....o
-		.....op...po
+		.....eo...oe
 		d....ooooooo
 		o....ookokoo
 		.oodooowpwoo
@@ -147,7 +148,7 @@ const (
 		...ww...ww..`
 	cat4Step = `
 		.....o.....o
-		.....op...po
+		.....eo...oe
 		.....ooooooo
 		d....ookokoo
 		ooodooowpwoo
