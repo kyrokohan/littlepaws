@@ -19,7 +19,7 @@ var update = flag.Bool("update", false, "rewrite testdata/frames.golden")
 var skins = []struct {
 	name string
 	s    *Skin
-}{{"cat", Cat}, {"cat4", Cat4}}
+}{{"cat", Cat}, {"cat5", Cat5}}
 
 // fixed holds the xterm-256 colours no theme changes, 16 to 255.
 var fixed = func() map[engine.Color]bool {
@@ -77,7 +77,7 @@ func TestFrames(t *testing.T) {
 				t.Errorf("feet on columns %d to %d of %d are not centred", s.FootL, s.FootR, s.W)
 			}
 			for p := range NumPoses {
-				if sk.s == Cat && s.Len(p) == 0 {
+				if s.Len(p) == 0 {
 					t.Errorf("no %v frame", p)
 				}
 				for i := range s.Len(p) {
@@ -133,7 +133,8 @@ func TestFrameWraps(t *testing.T) {
 	if Cat.Frame(Walk, 2, false) != Cat.Frame(Walk, 0, false) || Cat.Frame(Walk, -1, false) != Cat.Frame(Walk, 1, false) {
 		t.Error("walk's frame index does not wrap")
 	}
-	if Cat4.Frame(Jump, 0, false) != nil || Cat.Frame(NumPoses, 0, false) != nil {
+	idleOnly := build(1, 2, 0, 1, palette{'a': 100}, [NumPoses][]string{Idle: {"a a"}})
+	if idleOnly.Frame(Jump, 0, false) != nil || Cat.Frame(NumPoses, 0, false) != nil {
 		t.Error("a pose the skin does not draw has a frame")
 	}
 }
