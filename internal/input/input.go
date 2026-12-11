@@ -6,6 +6,7 @@ package input
 import (
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,6 +41,8 @@ type Filter struct {
 	mu      sync.Mutex
 	asked   []request // who asked, in the order the requests reached the terminal
 	stopped bool      // the list overflowed: asking is over for the session
+
+	keys atomic.Uint64 // writes passed on to the child
 }
 
 // request is one cursor position request that has had no answer yet.
@@ -137,8 +140,13 @@ func (f *Filter) Write(p []byte) (int, error) {
 	if _, err := f.w.Write(f.out); err != nil {
 		return 0, err
 	}
+	f.keys.Add(1)
 	return len(p), nil
 }
+
+// Keys is how many times keys were passed on to the child, less our answers: a count, and nothing
+// about which keys.
+func (f *Filter) Keys() uint64 { return f.keys.Load() }
 
 // flush passes on the hold numbered id as typed, unless a read took it first.
 func (f *Filter) flush(id int) {
@@ -150,6 +158,7 @@ func (f *Filter) flush(id int) {
 	f.holdID++
 	// A failed write shows again on the next read's.
 	f.w.Write(f.held)
+	f.keys.Add(1)
 	f.held = f.held[:0]
 }
 

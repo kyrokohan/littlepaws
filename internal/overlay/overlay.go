@@ -52,10 +52,11 @@ type Overlay struct {
 	touched []bool          // per cell: a pet drew there, or a put-back may have, since the last matching answer
 	repair  bool            // the terminal cleared to the cursor: the next frame is due now
 
-	wake  chan struct{} // nudges the writer
-	done  chan struct{} // closed once the writer has sent its last frame
-	buf   []byte        // the frame being built, owned by the writer
-	parts []part        // how buf divides into the child's bytes and ours, for tests
+	wake  chan struct{}   // nudges the writer
+	nudge chan<- struct{} // told of output and resizes, for the pets' loop; nil: no one
+	done  chan struct{}   // closed once the writer has sent its last frame
+	buf   []byte          // the frame being built, owned by the writer
+	parts []part          // how buf divides into the child's bytes and ours, for tests
 }
 
 // expectation is what the terminal should answer to our request: the shadow's cursor when it
@@ -122,8 +123,10 @@ func (o *Overlay) Write(p []byte) (int, error) {
 		o.tailSince = o.now()
 	}
 	o.queue = append(o.queue, p...)
+	nudge := o.nudge
 	o.mu.Unlock()
 	o.kick()
+	tell(nudge)
 	return len(p), nil
 }
 
@@ -132,8 +135,8 @@ func (o *Overlay) Write(p []byte) (int, error) {
 // trusted again until it is fully cleared.
 func (o *Overlay) Resize(cols, rows int) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if c, r := o.shadow.Size(); c == cols && r == rows {
+		o.mu.Unlock()
 		return
 	}
 	o.shadow.Resize(cols, rows)
@@ -141,6 +144,24 @@ func (o *Overlay) Resize(cols, rows int) {
 	o.track.lost = [2]bool{true, true}
 	o.gen++
 	o.touched, o.repair = nil, false
+	nudge := o.nudge
+	o.mu.Unlock()
+	tell(nudge)
+}
+
+// Nudge has each write of output and each resize tell c, without waiting when c is full.
+func (o *Overlay) Nudge(c chan<- struct{}) {
+	o.mu.Lock()
+	o.nudge = c
+	o.mu.Unlock()
+}
+
+// tell sends on c unless it is full or nil.
+func tell(c chan<- struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
 }
 
 // Ask has each frame that draws pets end with a cursor position request when rule 8 allows,
@@ -256,12 +277,7 @@ func (o *Overlay) Close() error {
 	return o.err
 }
 
-func (o *Overlay) kick() {
-	select {
-	case o.wake <- struct{}{}:
-	default:
-	}
-}
+func (o *Overlay) kick() { tell(o.wake) }
 
 // run is the writer: it writes start, then sends frames as they fall due until the overlay closes.
 func (o *Overlay) run(start []byte) {

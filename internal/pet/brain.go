@@ -19,6 +19,8 @@ const (
 	strollMax  = 12
 	crouchTime = 2 * Tick
 	landTime   = 3 * Tick
+	typingGap  = 6 // columns: typing closer than this to a pet sends it away
+	calmTime   = 2 * time.Second
 )
 
 // act is what a mind is doing.
@@ -32,6 +34,10 @@ const (
 	strolling
 )
 
+// Senses is what a pet senses besides the terrain: how many times keys went to the shell since
+// its last step, never which keys.
+type Senses struct{ Keys int }
+
 // Mind is what a pet is doing and how it shows it: the pose, frame and facing to draw, and the
 // state behind them. It is a plain value: tests compare minds with ==.
 type Mind struct {
@@ -43,16 +49,19 @@ type Mind struct {
 	left   time.Duration // how long a landing, a rest or a crouch still lasts
 	cols   int           // columns still to stroll
 	tx, ty int           // where the crouch jumps to
+	calm   time.Duration // how long until typing near it can send it away again
 	rng    rand.PCG
 }
 
 // NewMind is a mind whose choices come from seed. Its pet starts in the air.
 func NewMind(seed uint64) Mind { return Mind{rng: *rand.NewPCG(seed, 0)} }
 
-// Think moves p by dt over t, with the other pets' boxes in taken, and picks what it does next
-// and how it shows. Physics gets at most two ticks of dt, so a pet stepped after a long pause
-// does not cross the screen in one step; the mind's own timers take all of it.
-func Think(m Mind, p Pet, t Terrain, taken []Box, dt time.Duration) (Mind, Pet) {
+// Think moves p by dt over t, with the other pets' boxes in taken and what it senses in s, and
+// picks what it does next and how it shows. Physics gets at most two ticks of dt, so a pet
+// stepped after a long pause does not cross the screen in one step; the mind's own timers take
+// all of it.
+func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (Mind, Pet) {
+	m.calm = max(m.calm-dt, 0)
 	switch m.act {
 	case landing:
 		if m.left -= dt; m.left <= 0 {
@@ -66,6 +75,9 @@ func Think(m Mind, p Pet, t Terrain, taken []Box, dt time.Duration) (Mind, Pet) 
 		if m.left -= dt; m.left <= 0 {
 			p, m.act = Jump(p, m.tx, m.ty), inAir
 		}
+	}
+	if s.Keys > 0 && m.calm == 0 && !p.Air && m.act != inAir && m.act != crouching && t.near(p) {
+		m, p = m.stepAway(p, t, taken)
 	}
 	x := p.X
 	p = Step(p, t, taken, min(dt, 2*Tick))
@@ -104,17 +116,49 @@ func (m Mind) rest() Mind {
 // random length in a random direction.
 func (m Mind) choose(p Pet, t Terrain, taken []Box) (Mind, Pet) {
 	if x, y, ok := Perch(p, t, taken); ok && (x != p.X || y != p.Y) {
-		m.act, m.left, m.tx, m.ty = crouching, crouchTime, x, y
-		if x != p.X {
-			m.Left = x < p.X
-		}
-		return m, p
+		return m.crouch(p, x, y), p
 	}
-	m.act = strolling
-	m.cols = strollMin + int(m.rng.Uint64()%(strollMax-strollMin+1))
-	m.Left = m.rng.Uint64()%2 == 0
+	cols := strollMin + int(m.rng.Uint64()%(strollMax-strollMin+1))
+	return m.stroll(p, m.rng.Uint64()%2 == 0, cols)
+}
+
+// stepAway leaves typing near p: a crouch before a jump to a better spot, which Perch ranks off
+// the cursor's row, or else a walk away from the cursor until it is typingGap columns clear. It
+// does not try again until it has been calm for a while, so a cornered pet does not twitch.
+func (m Mind) stepAway(p Pet, t Terrain, taken []Box) (Mind, Pet) {
+	m.calm = calmTime
+	if x, y, ok := Perch(p, t, taken); ok && (x != p.X || y != p.Y) {
+		return m.crouch(p, x, y), p
+	}
+	if t.CursorX >= p.X+p.W/2 {
+		return m.stroll(p, true, p.X+p.W+typingGap-t.CursorX)
+	}
+	return m.stroll(p, false, t.CursorX+typingGap+1-p.X)
+}
+
+// near reports whether t's cursor is on a row of p's box and within typingGap columns of it. The
+// row under its feet, where a pet on the command line stands, is not one of them.
+func (t Terrain) near(p Pet) bool {
+	b := p.Box()
+	return t.CursorY >= b.Y>>1 && t.CursorY <= (b.Y+b.H-1)>>1 &&
+		t.CursorX >= p.X-typingGap && t.CursorX < p.X+p.W+typingGap
+}
+
+// crouch starts a crouch before a jump to the spot with its box's left column at x and its feet
+// on half row y, facing it.
+func (m Mind) crouch(p Pet, x, y int) Mind {
+	m.act, m.left, m.tx, m.ty = crouching, crouchTime, x, y
+	if x != p.X {
+		m.Left = x < p.X
+	}
+	return m
+}
+
+// stroll starts a walk of cols columns, to the left or the right.
+func (m Mind) stroll(p Pet, left bool, cols int) (Mind, Pet) {
+	m.act, m.cols, m.Left = strolling, cols, left
 	p.VX = walkSpeed
-	if m.Left {
+	if left {
 		p.VX = -walkSpeed
 	}
 	return m, p

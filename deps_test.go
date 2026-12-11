@@ -150,3 +150,61 @@ func petSeesNoText(t *testing.T, all map[string][]string, dir string) {
 		t.Errorf("%s: no Go files found", dir)
 	}
 }
+
+// The input filter hands out a count of the keys it passed on and nothing else about them, as
+// docs/DESIGN.md says: its exported names are these and no more.
+func TestInputHandsOutACount(t *testing.T) {
+	want := []string{"Filter", "Filter.Asked", "Filter.Keys", "Filter.To", "Filter.Write", "New"}
+	var got []string
+	files, err := filepath.Glob(filepath.Join("internal", "input", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				name := d.Name.Name
+				if d.Recv != nil {
+					typ := d.Recv.List[0].Type
+					if star, ok := typ.(*ast.StarExpr); ok {
+						typ = star.X
+					}
+					name = typ.(*ast.Ident).Name + "." + name
+				}
+				got = append(got, name)
+			case *ast.GenDecl:
+				for _, sp := range d.Specs {
+					switch sp := sp.(type) {
+					case *ast.TypeSpec:
+						got = append(got, sp.Name.Name)
+					case *ast.ValueSpec:
+						for _, n := range sp.Names {
+							got = append(got, n.Name)
+						}
+					}
+				}
+			}
+		}
+	}
+	// A method counts only when it and its type are exported.
+	got = slices.DeleteFunc(got, func(name string) bool {
+		for part := range strings.SplitSeq(name, ".") {
+			if !ast.IsExported(part) {
+				return true
+			}
+		}
+		return false
+	})
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("internal/input exports %v, want %v", got, want)
+	}
+}

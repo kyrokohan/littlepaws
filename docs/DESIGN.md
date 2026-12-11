@@ -27,7 +27,7 @@ Text is ground. When the text under the pet goes away, after `clear` for example
    - origin mode, insert mode, a line-drawing character set or an open hyperlink is in effect;
    - the cursor is at the right edge, where it may be waiting to wrap;
    - the shadow may not match this screen: the window was resized, the terminal's cursor is on another row than the shadow's (rule 8), or the child used a sequence the emulator does not follow (shift-out line drawing, insert mode, next line, soft reset, the old `?47` screen switch). This ends at the next full clear of that screen. Re-syncing a resize without a clear comes with #8.
-7. A pet that is not moving, with no output, writes zero bytes.
+7. A pet that is not moving, with no output, writes zero bytes, and littlepaws sleeps until the next output or the end of the pet's rest.
 8. Ask where the cursor is. A terminal can change its screen without telling any program: Cmd+K in Ghostty deletes the rows above the cursor. So a frame that draws pets ends with a cursor position request (`CSI 6 n`) when it leaves none of the child's output waiting, no request of littlepaws' is unanswered, and it carries no output or the first output after a pause. A still pet and a flood ask nothing. The answer is used only if nothing was written since the request.
    - The same row as the shadow's: nothing happens.
    - The top row, with the shadow's cursor lower and the column as expected: the terminal cleared to the cursor. The shadow drops the rows above its cursor. The next frame writes the shadow's text into every cell a pet touched since the last matching answer, and into the cells the terminal moved those to.
@@ -61,13 +61,16 @@ Known limit: a space with a background colour counts as text. In a program that 
 
 ## How pets behave
 
-Each pet has a mind, stepped with the time gone by and the terrain.
+Each pet has a mind, stepped with the time gone by and what it senses: the terrain, and how many times keys went to the shell since its last step. It never learns which keys.
 
 - It falls in from the top, lands and rests.
 - After a rest of a few seconds it jumps to a better spot in reach, or strolls a few columns along its ground.
 - It crouches before a jump and as it lands.
 - Its choices come from a seed set at start.
-- Pets are stepped 12 times a second.
+- When you type with the cursor on its rows and a few columns away, it leaves: to a spot off the cursor's row, or along the ground away from the cursor.
+- Pets are stepped 12 times a second while one moves or output arrives.
+
+Known limit: a pet with no spot off the cursor's row and no room to walk stays where it is.
 
 ## How pets look
 
@@ -89,7 +92,7 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 | `screen.Screen`: only `internal/screen` imports the emulator. Pet code sees `pet.Terrain`, a copy of the screen as blank, text or unsure per cell with the cursor's cell, and events that carry no text. | Swapping the emulator; new screen queries |
 | `overlay.Renderer`: put back what a pet covers, draw it. The overlay enforces rules 1, 2, 3, 5, 6, 7 and 8 for every renderer. | Other renderers, such as kitty graphics |
 | `skin.Skin`: the size of its frames, its feet, and its frames by pose, facing either way. A palette per skin, so another palette is a colour variant. Frames are pixels; the renderer makes cells. | More pets and colours, shipped in this repo |
-| `pet.Think` is a pure step: the mind, the pet, the terrain and the elapsed time in; the mind (pose, frame, facing) and the moved pet out. | New behaviours, moods and reactions |
+| `pet.Think` is a pure step: the mind, the pet, the terrain, `pet.Senses` and the elapsed time in; the mind (pose, frame, facing) and the moved pet out. | New behaviours, moods and reactions |
 | Pets are a list of plain data, never a singleton. Physics is a pure step that takes the pet, the terrain, the boxes other pets hold and the elapsed time. | More than one pet |
 | One `Config` struct, filled in `main.go`. No other package reads flags, files or the environment. | A config file |
 | `control.Command` values arrive on one channel in the main loop. | Commands from a signal, a hotkey or a socket |
@@ -103,7 +106,7 @@ Time is passed in, never read, so the whole pipeline replays from recorded sessi
 |---|---|---|
 | Read as content | Never | The cells under a pet are copied, so they can be put back. Changed rows may be matched against triggers built into the binary, and the shell's command marks read (start, finish, exit status) |
 | Recognised by shape | While a cursor position answer is awaited, input is searched for that answer's shape: littlepaws' own is taken out, a program's own is passed on. Otherwise only the hotkey and the one key after it, and mouse reports while play mode is on | Blank, text or unsure, per cell |
-| Reaches pet code as | Counts and timing | Which cells are blank, text or unsure and where the cursor is, trigger numbers and exit statuses, never text |
+| Reaches pet code as | How many times keys were passed on since the pet last looked, never which keys | Which cells are blank, text or unsure and where the cursor is, trigger numbers and exit statuses, never text |
 | Held in memory | At most an unfinished cursor answer or mouse report, for milliseconds | The visible screen, as the terminal holds it, and no scrollback of the main screen. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet covers, until the pet is put back. These buffers are reused, not wiped. The emulator library also keeps the window title and working directory last reported, the payload of the last string sequence (a clipboard write, for example, up to 4 MB), up to 4,096 distinct non-ASCII characters it has seen, and up to 10,000 lines scrolled off the alternate screen (#23). |
 | Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests | To your terminal, unchanged. The shadow's text for a cell a pet covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. |
 | Stored, logged or sent | Never | Never. littlepaws has no network code. |
@@ -112,6 +115,7 @@ Tests hold this line:
 - No package imports `net`.
 - `internal/screen`, `internal/overlay` and `internal/input`, the packages that can see text or keys, import neither `os` nor `log`. The overlay's only way out is the one writer it is handed, and the filter's is the shell's pseudo-terminal.
 - With no answer awaited, the input filter passes every byte on unchanged (fuzzed).
+- `internal/input` hands out a count of the writes it passed on, and nothing else about them.
 - Nothing outside `internal/overlay` calls `AppendRestore`, which turns cells into put-back bytes.
 - `-debug-grid` writes a mask (blank, text, unsure, cursor), never characters.
 - `internal/pet` and `internal/skin` import neither `screen` nor `overlay`, and none of their types has a string, byte or rune field. A skin's art is constant text in the source, turned into pixels before `main` runs.
