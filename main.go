@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"glonk.dev/bitmap"
@@ -16,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
+	"github.com/kyrokohan/littlepaws/internal/control"
 	"github.com/kyrokohan/littlepaws/internal/input"
 	"github.com/kyrokohan/littlepaws/internal/overlay"
 	"github.com/kyrokohan/littlepaws/internal/pet"
@@ -41,6 +44,13 @@ func run() int {
 	flag.Parse()
 	if *poses {
 		return exit(0, writePoses(os.Stdout))
+	}
+	switch args := flag.Args(); {
+	case len(args) == 1 && args[0] == "shoo":
+		return shoo()
+	case len(args) > 0:
+		fmt.Fprintf(os.Stderr, "littlepaws: unknown command %q; the one command is shoo\n", args[0])
+		return 2
 	}
 	cat, ok := sizes[*size]
 	if !ok {
@@ -87,7 +97,7 @@ func run() int {
 	}
 	nudge := make(chan struct{}, 1)
 	ov.Nudge(nudge)
-	go loop(pets.step, nudge)
+	go loop(pets.step, pets.hide, nudge, commands())
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To)
 	ov.Close()
 	return exit(status, err)
@@ -142,16 +152,18 @@ func newPets(ov *overlay.Overlay, shadow *screen.Screen, s *skin.Skin, keys func
 
 // loop calls step at once, then again a tick later while it returns 0. Otherwise it sleeps for as
 // long as step returned, unless nudged first by output, which wakes it a tick after the last
-// step. step gets the time since its last call.
-func loop(step func(dt time.Duration) time.Duration, nudge <-chan struct{}) {
+// step. step gets the time since its last call. ToggleHide on cmds calls hide and stops stepping
+// until the next ToggleHide, which steps at once.
+func loop(step func(dt time.Duration) time.Duration, hide func(), nudge <-chan struct{}, cmds <-chan control.Command) {
 	last := time.Now()
 	due := last
 	timer := time.NewTimer(0)
+	hidden := false
 	for {
 		// Nudges are heard only while asleep: a flood nudges on every chunk, and waking for each
 		// costs it speed.
 		var wake <-chan struct{}
-		if next := last.Add(pet.Tick); next.Before(due) {
+		if next := last.Add(pet.Tick); next.Before(due) && !hidden {
 			wake = nudge
 		}
 		select {
@@ -159,6 +171,17 @@ func loop(step func(dt time.Duration) time.Duration, nudge <-chan struct{}) {
 		case <-wake:
 			due = last.Add(pet.Tick)
 			timer.Reset(time.Until(due))
+			continue
+		case c := <-cmds:
+			if c == control.ToggleHide {
+				if hidden = !hidden; hidden {
+					timer.Stop()
+					hide()
+				} else {
+					due = time.Now()
+					timer.Reset(0)
+				}
+			}
 			continue
 		}
 		now := time.Now()
@@ -191,6 +214,49 @@ func (w *pets) step(dt time.Duration) time.Duration {
 	}
 	w.ov.Show(w.cells)
 	return rest
+}
+
+// hide takes the pets off the screen, putting back what they covered.
+func (w *pets) hide() { w.ov.Show(nil) }
+
+// commands is where the pets' loop hears from outside: each SIGUSR2, which littlepaws shoo
+// sends, arrives as ToggleHide.
+func commands() <-chan control.Command {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, unix.SIGUSR2)
+	cmds := make(chan control.Command)
+	go func() {
+		for range sig {
+			cmds <- control.ToggleHide
+		}
+	}()
+	return cmds
+}
+
+// shoo hides or shows the pets of the littlepaws this shell runs in, and returns the status to
+// leave with. It checks that the process named in the environment is a littlepaws first: the name
+// can outlive it, as in a tmux server started inside one, and SIGUSR2 ends most programs.
+func shoo() int {
+	pid, err := strconv.Atoi(os.Getenv(envPID))
+	if err != nil || pid <= 0 || !isLittlepaws(pid) {
+		fmt.Fprintln(os.Stderr, "littlepaws: not running in this terminal")
+		return 1
+	}
+	if err := unix.Kill(pid, unix.SIGUSR2); err != nil {
+		fmt.Fprintln(os.Stderr, "littlepaws:", err)
+		return 1
+	}
+	return 0
+}
+
+// isLittlepaws reports whether process pid runs a program of this one's name.
+func isLittlepaws(pid int) bool {
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
+	return err == nil && filepath.Base(strings.TrimSpace(string(out))) == filepath.Base(self)
 }
 
 // look copies what the shadow shows into t, as pets see it, reusing t's and kinds' memory.

@@ -21,13 +21,13 @@ Text is ground. When the text under the pet goes away, after `clear` for example
 4. A pet may cover any cell the shadow is sure of. When it draws, littlepaws takes from the shadow the bytes that put each covered cell back: a move, the cell's whole style from a reset, its link, and its character. A blank cell is erased, not typed as a space. A wide character is put back whole. The bytes are kept only until the pet is put back.
 
    A cell is sure when it, and everything left of it on its row, is one code point whose width terminals agree on: a narrow character of the basic plane, or a long-standing wide CJK character. Emoji, joined sequences and combining marks are not sure, nor is anything to their right. Pets pass behind those cells.
-5. While pets show, at most one frame goes out per about 8 ms, and the first output after a pause goes out at once. With no pets, the child's bytes go on as they are.
+5. While pets show, at most one frame goes out per about 8 ms, and the first output after a pause goes out at once. With no pets, or with the pets hidden (`littlepaws shoo`), the child's bytes go on as they are.
 6. Draw nothing new while any of these holds. Pets already drawn are still put back first.
    - the child has saved the cursor on this screen and not restored it (`ESC 7`, `CSI s`, `?1048`);
    - origin mode, insert mode, a line-drawing character set or an open hyperlink is in effect;
    - the cursor is at the right edge, where it may be waiting to wrap;
    - the shadow may not match this screen: the window was resized, the terminal's cursor is on another row than the shadow's (rule 8), or the child used a sequence the emulator does not follow (shift-out line drawing, insert mode, next line, soft reset, the old `?47` screen switch). This ends at the next full clear of that screen. Re-syncing a resize without a clear comes with #8.
-7. A pet that is not moving, with no output, writes zero bytes, and littlepaws sleeps until the next output or the end of the pet's rest.
+7. A pet that is not moving, with no output, writes zero bytes, and littlepaws sleeps until the next output, command or end of the pet's rest.
 8. Ask where the cursor is. A terminal can change its screen without telling any program: Cmd+K in Ghostty deletes the rows above the cursor. So a frame that draws pets ends with a cursor position request (`CSI 6 n`) when it leaves none of the child's output waiting, no request of littlepaws' is unanswered, and it carries no output or the first output after a pause. A still pet and a flood ask nothing. The answer is used only if nothing was written since the request.
    - The same row as the shadow's: nothing happens.
    - The top row, with the shadow's cursor lower and the column as expected: the terminal cleared to the cursor. The shadow drops the rows above its cursor. The next frame writes the shadow's text into every cell a pet touched since the last matching answer, and into the cells the terminal moved those to.
@@ -69,8 +69,11 @@ Each pet has a mind, stepped with the time gone by and what it senses: the terra
 - Its choices come from a seed set at start.
 - When you type with the cursor on its rows and a few columns away, it leaves: to a spot off the cursor's row, or along the ground away from the cursor.
 - Pets are stepped 12 times a second while one moves or output arrives.
+- `littlepaws shoo`, run inside littlepaws, hides the pets; run again, it shows them where they were. It signals the littlepaws named in its environment, after checking that the process is one.
 
-Known limit: a pet with no spot off the cursor's row and no room to walk stays where it is.
+Known limits:
+- A pet with no spot off the cursor's row and no room to walk stays where it is.
+- `shoo` reaches only the littlepaws named in its environment: not through ssh, or a shell started without that variable.
 
 ## How pets look
 
@@ -96,7 +99,7 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 | `pet.Think` is a pure step: the mind, the pet, the terrain, `pet.Senses` and the elapsed time in; the mind (pose, frame, facing) and the moved pet out. | New behaviours, moods and reactions |
 | Pets are a list of plain data, never a singleton. Physics is a pure step that takes the pet, the terrain, the boxes other pets hold and the elapsed time. | More than one pet |
 | One `Config` struct, filled in `main.go`. No other package reads flags, files or the environment. | A config file |
-| `control.Command` values arrive on one channel in the main loop. | Commands from a signal, a hotkey or a socket |
+| `control.Command` values arrive on one channel in the pets' loop. | Commands from a signal, a hotkey or a socket |
 | The relay's input direction is its own goroutine, and every key passes through `internal/input`. | An input filter for a hotkey and mouse play |
 
 Time is passed in, never read, so the whole pipeline replays from recorded sessions in tests.
