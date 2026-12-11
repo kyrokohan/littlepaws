@@ -4,6 +4,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -79,12 +80,14 @@ func run() int {
 	// The terminal's answers to the overlay's cursor requests come back with the keys.
 	keys := input.New(ov.CursorAt)
 	ov.Ask(keys.Asked)
-	pets, err := newPets(ov, shadow, cat, uint64(time.Now().UnixNano()))
+	pets, err := newPets(ov, shadow, cat, keys.Keys, uint64(time.Now().UnixNano()))
 	if err != nil {
 		ov.Close()
 		return exit(0, err)
 	}
-	go pets.run()
+	nudge := make(chan struct{}, 1)
+	ov.Nudge(nudge)
+	go loop(pets.step, nudge)
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To)
 	ov.Close()
 	return exit(status, err)
@@ -106,6 +109,8 @@ type pets struct {
 	shadow *screen.Screen
 	skin   *skin.Skin
 	fb     *engine.FrameBuffer // where a frame is drawn into cells
+	keys   func() uint64       // how many times keys went to the shell so far
+	seen   uint64              // keys at the last step
 	all    []critter
 	t      pet.Terrain
 	kinds  []screen.Kind
@@ -120,8 +125,8 @@ type critter struct {
 }
 
 // newPets is a cat of skin s, about to fall in at a column picked by seed, which its mind's
-// choices also come from.
-func newPets(ov *overlay.Overlay, shadow *screen.Screen, s *skin.Skin, seed uint64) (*pets, error) {
+// choices also come from. keys counts the times keys went to the shell.
+func newPets(ov *overlay.Overlay, shadow *screen.Screen, s *skin.Skin, keys func() uint64, seed uint64) (*pets, error) {
 	fb, err := engine.NewFrameBuffer(s.W, s.H/2+1)
 	if err != nil {
 		return nil, err
@@ -132,19 +137,41 @@ func newPets(ov *overlay.Overlay, shadow *screen.Screen, s *skin.Skin, seed uint
 		x = int(seed % uint64(n))
 	}
 	body := pet.Pet{X: x, W: s.W, H: s.H, FootL: s.FootL, FootR: s.FootR, Air: true}
-	return &pets{ov: ov, shadow: shadow, skin: s, fb: fb, all: []critter{{body, pet.NewMind(seed)}}}, nil
+	return &pets{ov: ov, shadow: shadow, skin: s, fb: fb, keys: keys, all: []critter{{body, pet.NewMind(seed)}}}, nil
 }
 
-// run steps the pets every tick.
-func (w *pets) run() {
-	for range time.Tick(pet.Tick) {
-		w.step(pet.Tick)
+// loop calls step at once, then again a tick later while it returns 0. Otherwise it sleeps for as
+// long as step returned, unless nudged first by output, which wakes it a tick after the last
+// step. step gets the time since its last call.
+func loop(step func(dt time.Duration) time.Duration, nudge <-chan struct{}) {
+	last := time.Now()
+	due := last
+	timer := time.NewTimer(0)
+	for {
+		select {
+		case <-timer.C:
+		case <-nudge:
+			if next := last.Add(pet.Tick); next.Before(due) {
+				due = next
+				timer.Reset(time.Until(due))
+			}
+			continue
+		}
+		now := time.Now()
+		rest := step(now.Sub(last))
+		last, due = now, now.Add(max(rest, pet.Tick))
+		timer.Reset(due.Sub(now))
 	}
 }
 
-// step lets dt pass for every pet and shows them as they are now.
-func (w *pets) step(dt time.Duration) {
+// step lets dt pass for every pet and shows them as they are now. It returns how long they will
+// all stay as they are, 0 while one moves.
+func (w *pets) step(dt time.Duration) time.Duration {
 	w.t, w.kinds = look(w.shadow, w.t, w.kinds)
+	k := w.keys()
+	s := pet.Senses{Keys: int(k - w.seen)}
+	w.seen = k
+	rest := time.Duration(math.MaxInt64)
 	w.cells = w.cells[:0]
 	for i := range w.all {
 		c := &w.all[i]
@@ -154,10 +181,12 @@ func (w *pets) step(dt time.Duration) {
 				w.taken = append(w.taken, o.body.Box())
 			}
 		}
-		c.mind, c.body = pet.Think(c.mind, c.body, w.t, w.taken, dt)
+		c.mind, c.body = pet.Think(c.mind, c.body, w.t, w.taken, s, dt)
 		w.cells = petCells(w.cells, w.fb, w.skin.Frame(c.mind.Pose, c.mind.Frame, c.mind.Left), c.body)
+		rest = min(rest, c.mind.Rest())
 	}
 	w.ov.Show(w.cells)
+	return rest
 }
 
 // look copies what the shadow shows into t, as pets see it, reusing t's and kinds' memory.

@@ -44,6 +44,29 @@ func newHarness() *harness {
 
 func (h *harness) write(s string) { h.Write([]byte(s)) }
 
+// Keys counts the writes that reach the child: not one that held only our answer, and a held
+// answer flushed as typed once.
+func TestKeysCounted(t *testing.T) {
+	h := newHarness()
+	h.write("a")
+	h.write("b")
+	if n := h.Keys(); n != 2 {
+		t.Errorf("two writes counted %d", n)
+	}
+	h.Asked(true)
+	h.write("\x1b[3;4R")
+	if n := h.Keys(); n != 2 {
+		t.Errorf("our answer alone counted, now %d", n-2)
+	}
+	h.Asked(true)
+	h.write("\x1b[3")
+	h.clk.t = h.clk.t.Add(time.Second)
+	h.clk.fire()
+	if n := h.Keys(); n != 3 || h.out.String() != "ab\x1b[3" {
+		t.Errorf("after a flushed hold: %d writes, %q passed on", n, h.out.String())
+	}
+}
+
 func TestFilter(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

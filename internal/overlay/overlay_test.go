@@ -254,6 +254,45 @@ func TestAppendCells(t *testing.T) {
 	}
 }
 
+// Output and resizes nudge the pets' loop, and a nudge never waits for it.
+func TestNudge(t *testing.T) {
+	r := newRig(t, 20, 6)
+	c := make(chan struct{}, 1)
+	r.ov.Nudge(c)
+	nudged := func() bool {
+		select {
+		case <-c:
+			return true
+		default:
+			return false
+		}
+	}
+	r.outs("hi")
+	if !nudged() {
+		t.Error("output did not nudge")
+	}
+	r.ov.Resize(20, 6)
+	if nudged() {
+		t.Error("a resize to the same size nudged")
+	}
+	r.ov.Resize(30, 6)
+	if !nudged() {
+		t.Error("a resize did not nudge")
+	}
+	done := make(chan struct{})
+	go func() {
+		r.outs("a")
+		r.outs("b") // the channel is full now
+		r.ov.Resize(20, 6)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a nudge waited on a full channel")
+	}
+}
+
 // block is a two-cell magenta block at column x of row y.
 func block(x, y int) []Cell {
 	return []Cell{{X: x, Y: y, Glyph: ' ', BG: 201}, {X: x + 1, Y: y, Glyph: ' ', BG: 201}}

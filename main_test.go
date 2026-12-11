@@ -271,7 +271,7 @@ func TestCatLivesOnScreen(t *testing.T) {
 	var term lockedBuffer
 	ov := overlay.New(&term, shadow)
 	// Seed 25 drops it at column 25, off the line, so it gets there by a jump.
-	w, err := newPets(ov, shadow, skin.Cat, 25)
+	w, err := newPets(ov, shadow, skin.Cat, noKeys, 25)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestIdleWritesNothing(t *testing.T) {
 	var term lockedBuffer
 	ov := overlay.New(&term, shadow)
 	defer ov.Close()
-	w, err := newPets(ov, shadow, skin.Cat, 1)
+	w, err := newPets(ov, shadow, skin.Cat, noKeys, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,5 +342,49 @@ func TestIdleWritesNothing(t *testing.T) {
 	}
 	if m := term.settled(t); m != n {
 		t.Errorf("a resting cat wrote %d bytes in 2 s", m-n)
+	}
+}
+
+// noKeys is a key count for tests: nothing typed.
+func noKeys() uint64 { return 0 }
+
+// The loop steps each tick while a pet moves, and sleeps while they rest, until output nudges it.
+func TestLoopSleepsUntilNudged(t *testing.T) {
+	run := func(rest time.Duration) (chan time.Duration, chan struct{}) {
+		steps, nudge := make(chan time.Duration, 100), make(chan struct{}, 1)
+		go loop(func(dt time.Duration) time.Duration {
+			select {
+			case steps <- dt:
+			default:
+			}
+			return rest
+		}, nudge)
+		<-steps // the first step comes at once
+		return steps, nudge
+	}
+
+	steps, _ := run(0)
+	for range 3 {
+		select {
+		case <-steps:
+		case <-time.After(2 * time.Second):
+			t.Fatal("a moving pet was not stepped every tick")
+		}
+	}
+
+	steps, nudge := run(10 * time.Second)
+	select {
+	case <-steps:
+		t.Fatal("a resting pet was stepped")
+	case <-time.After(150 * time.Millisecond):
+	}
+	nudge <- struct{}{}
+	select {
+	case dt := <-steps:
+		if dt < 150*time.Millisecond {
+			t.Errorf("stepped with %v gone, want the time since the last step", dt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("output did not wake it")
 	}
 }
