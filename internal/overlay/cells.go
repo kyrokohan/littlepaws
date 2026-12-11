@@ -5,12 +5,14 @@ import (
 	"unicode/utf8"
 )
 
-// Cell is one terminal cell of a pet: a glyph in two xterm-256 colours. Glyphs are spaces or
-// characters outside ASCII, which no character set the child designates remaps.
+// Cell is one terminal cell of a pet: a glyph in two xterm-256 colours, or on the terminal's own
+// background with NoBG. Glyphs are spaces or characters outside ASCII, which no character set the
+// child designates remaps.
 type Cell struct {
 	X, Y   int
 	Glyph  rune
 	FG, BG uint8
+	NoBG   bool
 }
 
 // appendCells appends each cell drawn: a move, its colours and its glyph.
@@ -19,8 +21,10 @@ func appendCells(b []byte, cells []Cell) []byte {
 		b = appendMove(b, c.X, c.Y)
 		b = append(b, "\x1b[0;38;5;"...)
 		b = strconv.AppendUint(b, uint64(c.FG), 10)
-		b = append(b, ";48;5;"...)
-		b = strconv.AppendUint(b, uint64(c.BG), 10)
+		if !c.NoBG {
+			b = append(b, ";48;5;"...)
+			b = strconv.AppendUint(b, uint64(c.BG), 10)
+		}
 		b = append(b, 'm')
 		b = utf8.AppendRune(b, c.Glyph)
 	}

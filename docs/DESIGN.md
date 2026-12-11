@@ -59,6 +59,16 @@ Positions are whole columns across and half rows down, the pixels of a half-bloc
 
 Known limit: a space with a background colour counts as text. In a program that paints every cell, a pet has only the bottom edge.
 
+## How pets behave
+
+Each pet has a mind, stepped with the time gone by and the terrain.
+
+- It falls in from the top, lands and rests.
+- After a rest of a few seconds it jumps to a better spot in reach, or strolls a few columns along its ground.
+- It crouches before a jump and as it lands.
+- Its choices come from a seed set at start.
+- Pets are stepped 12 times a second.
+
 ## How pets look
 
 A skin is a set of pictures, one for each frame of each pose, all the same size: W columns by H half rows. A pixel is one column by one half row, so a cell holds two, drawn with a half-block character.
@@ -66,6 +76,9 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 - The art is text in the source of `internal/skin`: a letter is a pixel and a dot is see-through. Each skin maps its letters to fixed xterm-256 colours, 16 to 255, which no theme changes.
 - A pet's feet are a centred span of columns on its bottom edge, so a frame facing left, which is the mirror of the one facing right, stands on the same columns.
 - Poses: idle, walk, jump, fall, land, sit, sleep, startled.
+- A frame's bottom edge is the pet's feet. In the air they may be half a row off the grid: the picture then sits one pixel lower and spans one more row.
+- A cell with one pixel of the pet is a half block on the terminal's own background, so that cell loses its character while the pet is there. A cell with no pixel is not drawn, and its text shows.
+- A walking pet shows the walk frame of its column, so its legs follow distance, and it faces the way it moves.
 - The cat comes in two sizes, 3 rows tall (the default) and 4, picked with `-size`.
 - `littlepaws -poses` prints every frame.
 
@@ -76,7 +89,7 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 | `screen.Screen`: only `internal/screen` imports the emulator. Pet code sees `pet.Terrain`, a copy of the screen as blank, text or unsure per cell with the cursor's cell, and events that carry no text. | Swapping the emulator; new screen queries |
 | `overlay.Renderer`: put back what a pet covers, draw it. The overlay enforces rules 1, 2, 3, 5, 6, 7 and 8 for every renderer. | Other renderers, such as kitty graphics |
 | `skin.Skin`: the size of its frames, its feet, and its frames by pose, facing either way. A palette per skin, so another palette is a colour variant. Frames are pixels; the renderer makes cells. | More pets and colours, shipped in this repo |
-| The brain is a pure step: elapsed time and `Senses` in, pose and motion out. | New behaviours, moods and reactions |
+| `pet.Think` is a pure step: the mind, the pet, the terrain and the elapsed time in; the mind (pose, frame, facing) and the moved pet out. | New behaviours, moods and reactions |
 | Pets are a list of plain data, never a singleton. Physics is a pure step that takes the pet, the terrain, the boxes other pets hold and the elapsed time. | More than one pet |
 | One `Config` struct, filled in `main.go`. No other package reads flags, files or the environment. | A config file |
 | `control.Command` values arrive on one channel in the main loop. | Commands from a signal, a hotkey or a socket |

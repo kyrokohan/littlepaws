@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"time"
 
+	"glonk.dev/bitmap"
+	"glonk.dev/engine"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
@@ -77,7 +79,12 @@ func run() int {
 	// The terminal's answers to the overlay's cursor requests come back with the keys.
 	keys := input.New(ov.CursorAt)
 	ov.Ask(keys.Asked)
-	go testBox(ov, shadow, cat)
+	pets, err := newPets(ov, shadow, cat, uint64(time.Now().UnixNano()))
+	if err != nil {
+		ov.Close()
+		return exit(0, err)
+	}
+	go pets.run()
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To)
 	ov.Close()
 	return exit(status, err)
@@ -92,41 +99,65 @@ func exit(status int, err error) int {
 	return status
 }
 
-// testBox runs a magenta box the size of cat s on the pets' physics, the stand-in until #6 brings
-// the cat: it falls in, paces, rests two seconds and leaps to the best spot when there is a
-// better one than where it is.
-func testBox(ov *overlay.Overlay, shadow *screen.Screen, s *skin.Skin) {
-	const (
-		tick  = time.Second / 12
-		rest  = 2 * time.Second
-		speed = 6.0 // columns a second
-	)
+// pets looks at the shadow, lets each pet think and shows them through the overlay: a list of
+// one cat for now.
+type pets struct {
+	ov     *overlay.Overlay
+	shadow *screen.Screen
+	skin   *skin.Skin
+	fb     *engine.FrameBuffer // where a frame is drawn into cells
+	all    []critter
+	t      pet.Terrain
+	kinds  []screen.Kind
+	taken  []pet.Box
+	cells  []overlay.Cell
+}
+
+// critter is one pet: its body and its mind.
+type critter struct {
+	body pet.Pet
+	mind pet.Mind
+}
+
+// newPets is a cat of skin s, about to fall in at a column picked by seed, which its mind's
+// choices also come from.
+func newPets(ov *overlay.Overlay, shadow *screen.Screen, s *skin.Skin, seed uint64) (*pets, error) {
+	fb, err := engine.NewFrameBuffer(s.W, s.H/2+1)
+	if err != nil {
+		return nil, err
+	}
 	cols, _ := shadow.Size()
-	p := pet.Pet{X: max(cols/2-s.W/2, 0), W: s.W, H: s.H, FootL: s.FootL, FootR: s.FootR, Air: true}
-	var (
-		t     pet.Terrain
-		kinds []screen.Kind
-		cells []overlay.Cell
-		still time.Duration
-		dir   = 1.0
-	)
-	for range time.Tick(tick) {
-		t, kinds = look(shadow, t, kinds)
-		if !p.Air && p.VX == 0 {
-			if still += tick; still >= rest {
-				still = 0
-				if x, y, ok := pet.Perch(p, t, nil); ok && (x != p.X || y != p.Y) {
-					p = pet.Jump(p, x, y)
-				} else {
-					dir = -dir
-					p.VX = dir * speed
-				}
+	x := 0
+	if n := cols - s.W; n > 0 {
+		x = int(seed % uint64(n))
+	}
+	body := pet.Pet{X: x, W: s.W, H: s.H, FootL: s.FootL, FootR: s.FootR, Air: true}
+	return &pets{ov: ov, shadow: shadow, skin: s, fb: fb, all: []critter{{body, pet.NewMind(seed)}}}, nil
+}
+
+// run steps the pets every tick.
+func (w *pets) run() {
+	for range time.Tick(pet.Tick) {
+		w.step(pet.Tick)
+	}
+}
+
+// step lets dt pass for every pet and shows them as they are now.
+func (w *pets) step(dt time.Duration) {
+	w.t, w.kinds = look(w.shadow, w.t, w.kinds)
+	w.cells = w.cells[:0]
+	for i := range w.all {
+		c := &w.all[i]
+		w.taken = w.taken[:0]
+		for j, o := range w.all {
+			if j != i {
+				w.taken = append(w.taken, o.body.Box())
 			}
 		}
-		p = pet.Step(p, t, nil, tick)
-		cells = boxCells(cells[:0], p)
-		ov.Show(cells)
+		c.mind, c.body = pet.Think(c.mind, c.body, w.t, w.taken, dt)
+		w.cells = petCells(w.cells, w.fb, w.skin.Frame(c.mind.Pose, c.mind.Frame, c.mind.Left), c.body)
 	}
+	w.ov.Show(w.cells)
 }
 
 // look copies what the shadow shows into t, as pets see it, reusing t's and kinds' memory.
@@ -150,13 +181,30 @@ func look(s *screen.Screen, t pet.Terrain, kinds []screen.Kind) (pet.Terrain, []
 	return t, kinds
 }
 
-// boxCells appends the cells of p's box in whole rows, its feet rounded down to a row's edge.
-// The overlay leaves out cells off the screen.
-func boxCells(dst []overlay.Cell, p pet.Pet) []overlay.Cell {
-	bottom := (p.Y + 1) / 2
-	for y := bottom - p.H/2; y < bottom; y++ {
-		for x := p.X; x < p.X+p.W; x++ {
-			dst = append(dst, overlay.Cell{X: x, Y: y, Glyph: ' ', BG: 201})
+// petCells appends the cells of frame drawn for p, through fb, a scratch buffer p.W wide and
+// p.H/2+1 tall. With its feet half a row off the grid the picture sits one pixel lower in a
+// buffer one row taller; under Seamless, whole cells, it is drawn half a row lower instead. A
+// cell with no pixel is left out, so the text there shows.
+func petCells(dst []overlay.Cell, fb *engine.FrameBuffer, frame *bitmap.Bitmap, p pet.Pet) []overlay.Cell {
+	c := fb.Canvas()
+	top := p.Y - p.H
+	row, off := top>>1, top&1 // floor, above the screen too
+	if c.Seamless {
+		row, off = (top+1)>>1, 0
+	}
+	fb.Clear()
+	frame.Draw(c, 0, off)
+	c.Compose()
+	for y := range fb.Height() {
+		for x := range fb.Width() {
+			cell := fb.At(x, y)
+			if cell.Foreground.IsDefault() && cell.Background.IsDefault() {
+				continue
+			}
+			dst = append(dst, overlay.Cell{
+				X: p.X + x, Y: row + y, Glyph: cell.Character,
+				FG: xterm[cell.Foreground], BG: xterm[cell.Background], NoBG: cell.Background.IsDefault(),
+			})
 		}
 	}
 	return dst

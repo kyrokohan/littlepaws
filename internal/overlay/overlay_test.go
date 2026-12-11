@@ -243,6 +243,17 @@ func (r *rig) close() {
 	}
 }
 
+// appendCells writes each cell from a reset, its background left to the terminal with NoBG.
+func TestAppendCells(t *testing.T) {
+	got := string(appendCells(nil, []Cell{
+		{X: 2, Y: 0, Glyph: ' ', FG: 16, BG: 215},
+		{X: 0, Y: 4, Glyph: '▄', FG: 255, BG: 215, NoBG: true},
+	}))
+	if want := "\x1b[1;3H\x1b[0;38;5;16;48;5;215m \x1b[5;1H\x1b[0;38;5;255m▄"; got != want {
+		t.Errorf("appendCells = %q, want %q", got, want)
+	}
+}
+
 // block is a two-cell magenta block at column x of row y.
 func block(x, y int) []Cell {
 	return []Cell{{X: x, Y: y, Glyph: ' ', BG: 201}, {X: x + 1, Y: y, Glyph: ' ', BG: 201}}
@@ -865,7 +876,10 @@ func transparency(t *testing.T, data []byte) {
 			case 0:
 				var cells []Cell
 				for range 1 + s.next()%4 {
-					cells = append(cells, Cell{X: s.next() % cols, Y: s.next() % rows, Glyph: []rune{' ', '▀'}[s.next()%2], FG: 15, BG: 201})
+					c := Cell{X: s.next() % cols, Y: s.next() % rows, FG: 15, BG: 201}
+					g := s.next() % 3
+					c.Glyph, c.NoBG = []rune{' ', '▀', '▄'}[g], g == 2
+					cells = append(cells, c)
 				}
 				r.ov.Show(cells)
 			case 1:
