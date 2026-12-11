@@ -97,156 +97,129 @@ doooookoko
 ...o..o...
 ...w..w...
 
-cat5 idle 1
-       ▄    ▄
-▀      ▀▀▀▀▀▀
- ▀▄▄▄▄ ▀▀▀▀▀▀
-           ▀
-  ▀▀▀▀▀▀▀▀▀▀▀
-......o......o
-......oe....eo
-d.....oooddooo
-o.....okwookwo
-.o....okkookko
-..ododoeoppoeo
-..oooooocccco.
-..oooooocccoo.
-..ooooooooooo.
-..cc.cc..cc...
+cat4 idle 1
+      ▄   ▄
+▀      ▀ ▀
+ ▀ ▀   ▀▀▀ ▀
+  ▀▀▀▀▀▀▀▀▀
+.....o.....o
+.....oo...oo
+d....ooooooo
+o....ookokoo
+.oodooowpwoo
+..ooooooooo.
+..ooooooooo.
+...ww...ww..
 
-cat5 walk 1
-       ▄    ▄
-▀      ▀▀▀▀▀▀
- ▀▄▄▄▄ ▀▀▀▀▀▀
-           ▀
-  ▀▀▀▀▀▀▀▀▀▀▀
-......o......o
-......oe....eo
-d.....oooddooo
-o.....okwookwo
-.o....okkookko
-..ododoeoppoeo
-..oooooocccco.
-..oooooocccoo.
-..ooooooooooo.
-..cc.cc..cc...
+cat4 walk 1
+      ▄   ▄
+▀      ▀ ▀
+ ▀ ▀   ▀▀▀ ▀
+  ▀▀▀▀▀▀▀▀▀
+.....o.....o
+.....oo...oo
+d....ooooooo
+o....ookokoo
+.oodooowpwoo
+..ooooooooo.
+..ooooooooo.
+...ww...ww..
 
-cat5 walk 2
- ▄     ▄    ▄
-       ▀▀▀▀▀▀
- ▀▄▄▄▄ ▀▀▀▀▀▀
-           ▀
-  ▀▀▀▀▀▀▀▀▀▀▀
-......o......o
-.d....oe....eo
-o.....oooddooo
-o.....okwookwo
-.o....okkookko
-..ododoeoppoeo
-..oooooocccco.
-..oooooocccoo.
-..ooooooooooo.
-...cc.cc.cc...
+cat4 walk 2
+      ▄   ▄
+▄      ▀ ▀
+▀▀ ▀   ▀▀▀ ▀
+  ▀▀▀▀▀▀▀▀▀
+.....o.....o
+.....oo...oo
+.....ooooooo
+d....ookokoo
+ooodooowpwoo
+..ooooooooo.
+..ooooooooo.
+....ww.ww...
 
-cat5 jump 1
-       ▄    ▄
-▄▄     ▀▀▀▀▀▀
- ▀ ▄▄▄ ▀▀▀▀▀▀
-           ▀
-▄ ▀▀▀▀▀▀▀▀▀▀ ▄
-......o......o
-......oe....eo
-......oooddooo
-dd....okwookwo
-.oo...okkookko
-..ododoeoppoeo
-..oooooocccco.
-..oooooocccoo.
-.cooooooooooc.
-cc..........cc
+cat4 jump 1
+      ▄   ▄
+▄▄     ▀ ▀
+ ▀ ▀   ▀▀▀ ▀
+ ▀▀▀▀▀▀▀▀▀▀
+.....o.....o
+.....oo...oo
+.....ooooooo
+do...ookokoo
+.oodooowpwoo
+..ooooooooow
+.oooooooooo.
+.w..........
 
-cat5 fall 1
-▀      ▄    ▄
-       ▀▀▀▀▀▀
- ▀▄▄▄▄ ▀▀▀▀▀▀
-           ▀
- ▀▀▀▀▀▀▀▀▀▀▀▀
-d.....o......o
-o.....oe....eo
-o.....oooddooo
-o.....okwookwo
-.o....okkookko
-..ododoeoppoeo
-..oooooocccco.
-..oooooocccoo.
-.oooooooooooo.
-.c.c......c.c.
+cat4 fall 1
+▀     ▄   ▄
+       ▀ ▀
+   ▀   ▀▀▀ ▀
+ ▀▀▀▀▀▀▀▀▀▀
+d....o.....o
+o....oo...oo
+o....ooooooo
+o....ookokoo
+.oodooowpwoo
+.oooooooooo.
+.oooooooooo.
+.w.w....w.w.
 
-cat5 land 1
-      ▄      ▄
-       ▀▄▄▄▄▀
-▀▄      ▀   ▀
-   ▀▀  ▀▀▀▀▀▀▀
-▄▀      ▀▀▀ ▀▀
-..............
-......o......o
-......oe....eo
-......oooddooo
-d.....okwookwo
-.o....okkookko
-.ooddooeoppoeo
-.ooooooocccco.
-.ooooooocccooo
-ccoooooooooocc
+cat4 land 1
+     ▄     ▄
+       ▄▄▄
+▀▄▄▄▄  ▀▀▀
+  ▀▀    ▀▀
+............
+.....o.....o
+.....oo...oo
+.....ooooooo
+d....ookokoo
+.oodooowpwoo
+.oooooooooo.
+.owwoooowwo.
 
-cat5 sit 1
-       ▄    ▄
-       ▀▀▀▀▀▀
-   ▄▄  ▀▀▀▀▀▀
- ▄         ▀
-▄▀     ▀ ▀ ▀▀
-......o......o
-......oe....eo
-......oooddooo
-......okwookwo
-.....ookkookko
-...ooooeoppoeo
-..oooooocccco.
-.ooooooocccoo.
-.ooooooocccoo.
-ddooooocc.cc..
+cat4 sit 1
+      ▄   ▄
+       ▀ ▀
+   ▄   ▀▀▀ ▀
+ ▄     ▀▀▀▀
+.....o.....o
+.....oo...oo
+.....ooooooo
+.....ookokoo
+....ooowpwoo
+...oooooooo.
+..ooooooooo.
+.dooooow.w..
 
-cat5 sleep 1
+cat4 sleep 1
 
+    ▄     ▄
+  ▄▄  ▄▄▄
+ ▄▀   ▀▀▀
+............
+............
+............
+....o.....o.
+....oo...oo.
+..ooooooooo.
+..oooododoo.
+.ddooowpwoo.
 
-       ▄    ▄
- ▄ ▀ ▀ ▀▀▀▀▀▀
-▄▀▀    ▀▀▀▀▀▀
-..............
-..............
-..............
-..............
-......o......o
-......oe....eo
-..oooooooddooo
-.oododokkookko
-.ooooooeoppoeo
-dddoooocccccco
-
-cat5 startled 1
-▀      ▄    ▄
-▀  ▄▄  ▀▀▀▀▀▀
- ▀ ▀▀  ▀▀▀▀▀▀
-    ▀▀    ▀▀▀
-  ▀  ▀  ▀  ▀
-dd....o......o
-od....oe....eo
-oo....oooddooo
-.o.oo.okwookwo
-.ooooookkookko
-..oddooeoppoeo
-..oooooocccco.
-..oo..oocco...
-..o..o..o..o..
-..c..c..c..c..
+cat4 startled 1
+      ▄   ▄
+ ▄  ▄  ▀ ▀
+ ▀     ▀▀▀▀▀
+   ▀ ▀  ▀ ▀
+d....o.....o
+d....oo...oo
+d.oo.ooooooo
+dooooookokoo
+.oooooowpwoo
+..oooooooo..
+...o.o..o.o.
+...w.w..w.w.
 

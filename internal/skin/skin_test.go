@@ -19,7 +19,7 @@ var update = flag.Bool("update", false, "rewrite testdata/frames.golden")
 var skins = []struct {
 	name string
 	s    *Skin
-}{{"cat", Cat}, {"cat5", Cat5}}
+}{{"cat", Cat}, {"cat4", Cat4}}
 
 // fixed holds the xterm-256 colours no theme changes, 16 to 255.
 var fixed = func() map[engine.Color]bool {

@@ -15,7 +15,7 @@ import (
 var sheets = []struct {
 	name string
 	s    *skin.Skin
-}{{"cat", skin.Cat}, {"cat, 5 rows (draft)", skin.Cat5}}
+}{{"cat", skin.Cat}, {"cat, 4 rows (draft)", skin.Cat4}}
 
 // sheetBand is how many frames go side by side: five of the widest skin fit in 80 columns.
 const sheetBand = 5
