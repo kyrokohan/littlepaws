@@ -1,0 +1,169 @@
+cat idle 1
+▄     ▄▄▄
+▀▄▄▄▄ ▀▀▀
+  ▀▀▀▀▀▀▀
+.....o...o
+d....ooooo
+o....okoko
+.oodoowpwo
+..ooooooo.
+...w..w...
+
+cat walk 1
+▄     ▄▄▄
+▀▄▄▄▄ ▀▀▀
+  ▀▀▀▀▀▀▀
+.....o...o
+d....ooooo
+o....okoko
+.oodoowpwo
+..ooooooo.
+...w..w...
+
+cat walk 2
+      ▄▄▄
+▀▄▄▄▄ ▀▀▀
+  ▀▀▀▀▀▀▀
+.....o...o
+.....ooooo
+d....okoko
+ooodoowpwo
+..ooooooo.
+....ww....
+
+cat jump 1
+      ▄▄▄
+▀ ▄▄▄ ▀▀▀
+ ▄▀▀▀▀▀▀▀
+.....o...o
+.....ooooo
+do...okoko
+.oodoowpwo
+..oooooow.
+.w........
+
+cat fall 1
+▀     ▄▄▄
+▀▄▄▄▄ ▀▀▀
+ ▀▀▀▀▀▀▀▀
+d....o...o
+o....ooooo
+o....okoko
+.oodoowpwo
+.oooooooo.
+.w.w..w.w.
+
+cat land 1
+     ▄   ▄
+▄     ▀ ▀
+  ▀▀  ▀▀▀▀
+..........
+.....o...o
+.....ooooo
+d....okoko
+.oodoowpwo
+.owoooowo.
+
+cat sit 1
+      ▄▄▄
+    ▄ ▀▀▀
+ ▄▄   ▀▀▀
+.....o...o
+.....ooooo
+.....okoko
+....oowpwo
+...oooooo.
+.doooow.w.
+
+cat sleep 1
+
+  ▄▄ ▄▄▄
+  ▀  ▀▀▀
+..........
+..........
+....o...o.
+..ooooooo.
+..ooododo.
+..doowpwo.
+
+cat startled 1
+  ▄▄  ▄▄▄
+▀     ▀▀▀
+   ▀  ▀
+d....o...o
+d.oo.ooooo
+doooookoko
+.ooooowpwo
+...o..o...
+...w..w...
+
+cat4 idle 1
+      ▄▄▄
+▀
+   ▀  ▀▀▀
+  ▀▀▀▀▀▀▀
+.....o...o
+.....ooooo
+d....okoko
+o....okoko
+.oodoowpwo
+.ooooooooo
+..ooooooo.
+...w..w...
+
+cat4 walk 1
+      ▄▄▄
+▀
+   ▀  ▀▀▀
+  ▀▀▀▀▀▀▀
+.....o...o
+.....ooooo
+d....okoko
+o....okoko
+.oodoowpwo
+.ooooooooo
+..ooooooo.
+...w..w...
+
+cat4 walk 2
+      ▄▄▄
+▄
+▀  ▀  ▀▀▀
+  ▀▀▀▀▀▀▀
+.....o...o
+.....ooooo
+.....okoko
+d....okoko
+ooodoowpwo
+.ooooooooo
+..ooooooo.
+....ww....
+
+cat4 sit 1
+      ▄▄▄
+
+   ▄  ▀▀▀
+ ▄    ▀▀▀
+.....o...o
+.....ooooo
+.....okoko
+.....okoko
+....oowpwo
+...ooooooo
+..ooooooo.
+.doooow.w.
+
+cat4 sleep 1
+
+
+  ▄▄ ▄▄▄
+  ▀  ▀▀▀
+..........
+..........
+..........
+..........
+....o...o.
+..ooooooo.
+..ooododo.
+..doowpwo.
+

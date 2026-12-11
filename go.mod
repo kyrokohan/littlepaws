@@ -6,6 +6,7 @@ require (
 	charm.land/cvt v1.0.0
 	github.com/charmbracelet/ultraviolet v0.0.0-20261125122737-8ed499892fb4
 	github.com/charmbracelet/x/ansi v0.12.0
+	glonk.dev v0.17.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
 )

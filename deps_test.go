@@ -102,11 +102,20 @@ func TestOnlyTheOverlayPutsBack(t *testing.T) {
 }
 
 // Pet code learns which cells are blank, text or unsure and never the text, as docs/DESIGN.md
-// says: it imports neither the shadow nor the overlay, and none of its types can hold text.
+// says: neither the pets nor their skins import the shadow or the overlay, and none of their
+// types can hold text.
 func TestPetsSeeNoText(t *testing.T) {
-	dir := filepath.Join("internal", "pet")
+	all := imports(t)
+	for _, pkg := range []string{"pet", "skin"} {
+		petSeesNoText(t, all, filepath.Join("internal", pkg))
+	}
+}
+
+// petSeesNoText checks the pet rules for the package in dir.
+func petSeesNoText(t *testing.T, all map[string][]string, dir string) {
+	t.Helper()
 	found := false
-	for file, paths := range imports(t) {
+	for file, paths := range all {
 		if filepath.Dir(file) != dir {
 			continue
 		}

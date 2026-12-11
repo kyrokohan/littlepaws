@@ -59,13 +59,22 @@ Positions are whole columns across and half rows down, the pixels of a half-bloc
 
 Known limit: a space with a background colour counts as text. In a program that paints every cell, a pet has only the bottom edge.
 
+## How pets look
+
+A skin is a set of pictures, one for each frame of each pose, all the same size: W columns by H half rows. A pixel is one column by one half row, so a cell holds two, drawn with a half-block character.
+
+- The art is text in the source of `internal/skin`: a letter is a pixel and a dot is see-through. Each skin maps its letters to fixed xterm-256 colours, 16 to 255, which no theme changes.
+- A pet's feet are a centred span of columns on its bottom edge, so a frame facing left, which is the mirror of the one facing right, stands on the same columns.
+- Poses: idle, walk, jump, fall, land, sit, sleep, startled.
+- `littlepaws -poses` prints every frame.
+
 ## Extension points
 
 | Boundary | What it keeps cheap |
 |---|---|
 | `screen.Screen`: only `internal/screen` imports the emulator. Pet code sees `pet.Terrain`, a copy of the screen as blank, text or unsure per cell with the cursor's cell, and events that carry no text. | Swapping the emulator; new screen queries |
 | `overlay.Renderer`: put back what a pet covers, draw it. The overlay enforces rules 1, 2, 3, 5, 6, 7 and 8 for every renderer. | Other renderers, such as kitty graphics |
-| `skin.Skin`: size, feet anchor, an animation per pose, colour variants. Frames are pixels; the renderer makes cells. | More pets and colours, shipped in this repo |
+| `skin.Skin`: the size of its frames, its feet, and its frames by pose, facing either way. A palette per skin, so another palette is a colour variant. Frames are pixels; the renderer makes cells. | More pets and colours, shipped in this repo |
 | The brain is a pure step: elapsed time and `Senses` in, pose and motion out. | New behaviours, moods and reactions |
 | Pets are a list of plain data, never a singleton. Physics is a pure step that takes the pet, the terrain, the boxes other pets hold and the elapsed time. | More than one pet |
 | One `Config` struct, filled in `main.go`. No other package reads flags, files or the environment. | A config file |
@@ -91,8 +100,6 @@ Tests hold this line:
 - With no answer awaited, the input filter passes every byte on unchanged (fuzzed).
 - Nothing outside `internal/overlay` calls `AppendRestore`, which turns cells into put-back bytes.
 - `-debug-grid` writes a mask (blank, text, unsure, cursor), never characters.
-- `internal/pet` imports neither `screen` nor `overlay`, and none of its types has a string, byte or rune field.
-
-To come with the code it guards: the same two rules for the skin package.
+- `internal/pet` and `internal/skin` import neither `screen` nor `overlay`, and none of their types has a string, byte or rune field. A skin's art is constant text in the source, turned into pixels before `main` runs.
 
 Reactions to the screen can be turned off with `react = false`.
