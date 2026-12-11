@@ -363,7 +363,8 @@ func TestLoopSleepsUntilNudged(t *testing.T) {
 		return steps, nudge
 	}
 
-	steps, _ := run(0)
+	steps, nudge := run(0)
+	nudge <- struct{}{}
 	for range 3 {
 		select {
 		case <-steps:
@@ -371,8 +372,12 @@ func TestLoopSleepsUntilNudged(t *testing.T) {
 			t.Fatal("a moving pet was not stepped every tick")
 		}
 	}
+	// Awake, it does not wake for output: a flood would wake it for every chunk.
+	if len(nudge) != 1 {
+		t.Error("the loop took a nudge while a pet moved")
+	}
 
-	steps, nudge := run(10 * time.Second)
+	steps, nudge = run(10 * time.Second)
 	select {
 	case <-steps:
 		t.Fatal("a resting pet was stepped")
