@@ -4,16 +4,23 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"charm.land/cvt"
 	"glonk.dev/bitmap"
 	"glonk.dev/engine"
+	"golang.org/x/sys/unix"
 
+	"github.com/kyrokohan/littlepaws/internal/control"
 	"github.com/kyrokohan/littlepaws/internal/overlay"
 	"github.com/kyrokohan/littlepaws/internal/pet"
 	"github.com/kyrokohan/littlepaws/internal/screen"
@@ -358,7 +365,7 @@ func TestLoopSleepsUntilNudged(t *testing.T) {
 			default:
 			}
 			return rest
-		}, nudge)
+		}, func() {}, nudge, nil)
 		<-steps // the first step comes at once
 		return steps, nudge
 	}
@@ -392,4 +399,102 @@ func TestLoopSleepsUntilNudged(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("output did not wake it")
 	}
+}
+
+// littlepaws shoo signals only a littlepaws: the process named in the environment, once its name
+// is checked.
+func TestShoo(t *testing.T) {
+	t.Setenv(envPID, "")
+	if shoo() != 1 {
+		t.Error("shoo succeeded with no littlepaws named")
+	}
+
+	sleep := exec.Command("sleep", "30")
+	if err := sleep.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer sleep.Process.Kill()
+	ended := make(chan error, 1)
+	go func() { ended <- sleep.Wait() }()
+	t.Setenv(envPID, strconv.Itoa(sleep.Process.Pid))
+	if shoo() != 1 {
+		t.Error("shoo succeeded with sleep named")
+	}
+	select {
+	case err := <-ended:
+		t.Errorf("shoo ended sleep: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	usr2 := make(chan os.Signal, 1)
+	signal.Notify(usr2, unix.SIGUSR2)
+	defer signal.Stop(usr2)
+	t.Setenv(envPID, strconv.Itoa(os.Getpid()))
+	if shoo() != 0 {
+		t.Error("shoo failed with this test, a program of its own name, named")
+	}
+	select {
+	case <-usr2:
+	case <-time.After(5 * time.Second):
+		t.Error("no SIGUSR2 came")
+	}
+}
+
+// ToggleHide hides the pets and stops stepping them, moving or resting, output or not, until the
+// next one, which steps them at once.
+func TestToggleHides(t *testing.T) {
+	var rest atomic.Int64
+	steps, nudge := make(chan time.Duration, 100), make(chan struct{}, 1)
+	cmds, hid := make(chan control.Command), make(chan struct{}, 10)
+	go loop(func(dt time.Duration) time.Duration {
+		select {
+		case steps <- dt:
+		default:
+		}
+		return time.Duration(rest.Load())
+	}, func() { hid <- struct{}{} }, nudge, cmds)
+	hide := func(what string) {
+		t.Helper()
+		<-steps
+		cmds <- control.ToggleHide
+		select {
+		case <-hid:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: not hidden", what)
+		}
+		for len(steps) > 0 {
+			<-steps
+		}
+		select {
+		case <-steps:
+			t.Fatalf("%s: stepped while hidden", what)
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	show := func(what string) {
+		t.Helper()
+		cmds <- control.ToggleHide
+		select {
+		case <-steps:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: not stepped once shown again", what)
+		}
+	}
+
+	hide("moving")
+	show("moving")
+
+	rest.Store(int64(10 * time.Second))
+	hide("resting")
+	nudge <- struct{}{}
+	select {
+	case <-steps:
+		t.Fatal("resting: output stepped it while hidden")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if len(nudge) != 1 {
+		t.Fatal("resting: the hidden loop took a nudge")
+	}
+	<-nudge
+	show("resting")
 }
