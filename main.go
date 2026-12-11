@@ -18,6 +18,7 @@ import (
 	"github.com/kyrokohan/littlepaws/internal/pet"
 	"github.com/kyrokohan/littlepaws/internal/relay"
 	"github.com/kyrokohan/littlepaws/internal/screen"
+	"github.com/kyrokohan/littlepaws/internal/skin"
 )
 
 // envPID names the running littlepaws in its shell's environment, so a second one refuses.
@@ -29,7 +30,11 @@ func main() { os.Exit(run()) }
 func run() int {
 	debugGrid := flag.String("debug-grid", "", "on SIGUSR1, write what the shadow screen sees (no characters) to `file`")
 	bare := flag.Bool("bare", false, "relay only, with no shadow screen and no pets: the baseline for timing")
+	poses := flag.Bool("poses", false, "print every frame of every pet, and leave")
 	flag.Parse()
+	if *poses {
+		return exit(0, writePoses(os.Stdout))
+	}
 
 	if os.Getenv(envPID) != "" {
 		fmt.Fprintln(os.Stderr, "littlepaws: already running in this terminal")
@@ -88,7 +93,8 @@ func testBox(ov *overlay.Overlay, shadow *screen.Screen) {
 		speed = 6.0 // columns a second
 	)
 	cols, _ := shadow.Size()
-	p := pet.Pet{X: max(cols/2-5, 0), W: 10, H: 6, FootL: 3, FootR: 7, Air: true}
+	s := skin.Cat
+	p := pet.Pet{X: max(cols/2-s.W/2, 0), W: s.W, H: s.H, FootL: s.FootL, FootR: s.FootR, Air: true}
 	var (
 		t     pet.Terrain
 		kinds []screen.Kind
