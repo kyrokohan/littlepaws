@@ -152,18 +152,20 @@ func newPets(ov *overlay.Overlay, shadow *screen.Screen, s *skin.Skin, keys func
 
 // loop calls step at once, then again a tick later while it returns 0. Otherwise it sleeps for as
 // long as step returned, unless nudged first by output, which wakes it a tick after the last
-// step. step gets the time since its last call. ToggleHide on cmds calls hide and stops stepping
-// until the next ToggleHide, which steps at once.
+// look. step gets the time the pets have lived since its last call. ToggleHide on cmds hides
+// them: hide is called in place of step, at once and then on output, and the pets do not age
+// until the next ToggleHide, which steps them at once.
 func loop(step func(dt time.Duration) time.Duration, hide func(), nudge <-chan struct{}, cmds <-chan control.Command) {
-	last := time.Now()
+	last := time.Now() // the last look, step or hide
+	stepped := last    // the pets' clock: the last step, moved on by the time hidden since
 	due := last
 	timer := time.NewTimer(0)
-	hidden := false
+	hidden, hiddenAt := false, time.Time{}
 	for {
 		// Nudges are heard only while asleep: a flood nudges on every chunk, and waking for each
 		// costs it speed.
 		var wake <-chan struct{}
-		if next := last.Add(pet.Tick); next.Before(due) && !hidden {
+		if next := last.Add(pet.Tick); next.Before(due) {
 			wake = nudge
 		}
 		select {
@@ -174,18 +176,25 @@ func loop(step func(dt time.Duration) time.Duration, hide func(), nudge <-chan s
 			continue
 		case c := <-cmds:
 			if c == control.ToggleHide {
+				now := time.Now()
 				if hidden = !hidden; hidden {
-					timer.Stop()
-					hide()
+					hiddenAt = now
 				} else {
-					due = time.Now()
-					timer.Reset(0)
+					stepped = stepped.Add(now.Sub(hiddenAt))
 				}
+				due = now
+				timer.Reset(0)
 			}
 			continue
 		}
 		now := time.Now()
-		rest := step(now.Sub(last))
+		rest := time.Duration(math.MaxInt64)
+		if hidden {
+			hide()
+		} else {
+			rest = step(now.Sub(stepped))
+			stepped = now
+		}
 		last, due = now, now.Add(max(rest, pet.Tick))
 		timer.Reset(due.Sub(now))
 	}
@@ -248,8 +257,12 @@ func badgeCells(dst []overlay.Cell, t pet.Terrain, hidden bool) []overlay.Cell {
 	return dst
 }
 
-// hide takes the pets off the screen, putting back what they covered.
-func (w *pets) hide() { w.ov.Show(nil) }
+// hide takes the pets off the screen, putting back what they covered, and shows the badge grey.
+func (w *pets) hide() {
+	w.t, w.kinds = look(w.shadow, w.t, w.kinds)
+	w.cells = badgeCells(w.cells[:0], w.t, true)
+	w.ov.Show(w.cells)
+}
 
 // commands is where the pets' loop hears from outside: each SIGUSR2, which littlepaws shoo
 // sends, arrives as ToggleHide.
