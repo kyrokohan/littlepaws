@@ -234,6 +234,23 @@ func (t *tracker) csi(cmd ansi.Cmd, params ansi.Params) {
 	}
 }
 
+// appendLeave appends what undoes the states the child may leave on when it is killed: its
+// synchronized update ended, the main screen back, the style reset and the cursor shown. Each
+// starts with ESC, which ends any sequence the child left unfinished. The style goes after the
+// screen, whose restored cursor may carry a saved one.
+func (t *tracker) appendLeave(b []byte) []byte {
+	if t.sync {
+		b = append(b, "\x1b[?2026l"...)
+	}
+	if t.alt {
+		b = append(b, "\x1b[?1049l"...)
+	}
+	if t.old47 {
+		b = append(b, "\x1b[?47l"...)
+	}
+	return append(b, "\x1b[m\x1b[?25h"...)
+}
+
 // softReset is what a soft reset clears.
 func (t *tracker) softReset() {
 	t.saved[t.screen()] = false

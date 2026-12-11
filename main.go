@@ -78,7 +78,7 @@ func run() int {
 	cmd := exec.Command(shell)
 	cmd.Env = append(os.Environ(), envPID+"="+strconv.Itoa(os.Getpid()))
 	if *bare {
-		return exit(relay.Run(os.Stdin, os.Stdout, cmd, nil, nil))
+		return exit(relay.Run(os.Stdin, os.Stdout, cmd, nil, nil, nil))
 	}
 
 	shadow := screen.New(cols, rows)
@@ -98,7 +98,8 @@ func run() int {
 	nudge := make(chan struct{}, 1)
 	ov.Nudge(nudge)
 	go loop(pets.step, pets.hide, nudge, commands())
-	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To)
+	// Closed before the terminal's settings are restored, and again for a return before raw mode.
+	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To, func() { ov.Close() })
 	ov.Close()
 	return exit(status, err)
 }

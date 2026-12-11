@@ -97,11 +97,15 @@ Known limits:
 ## Starting and leaving
 
 - littlepaws refuses to start inside itself: when `LITTLEPAWS_PID`, which it sets for its shell, names a littlepaws that is running.
+- When the shell exits, or littlepaws gets SIGHUP or SIGTERM and hangs up on the shell, it puts the pets back, ends a synchronized update left open, leaves the alternate screen if a program left it on, resets the style, shows the cursor, and then gives the terminal its settings back. It leaves with the shell's exit status.
 - `ssh host` inside littlepaws needs nothing on the host.
 
 Known limits:
 - A tmux server keeps the `LITTLEPAWS_PID` it was started with. A pane that names a littlepaws still running elsewhere is refused, and `shoo` there reaches that one. `set -ga update-environment LITTLEPAWS_PID` in `tmux.conf` gives new panes the name from the terminal tmux was last attached from.
 - Inside tmux, programs draw lines with shift-out and move with `ESC E`, so pets hide in them until the next full clear (rule 6).
+- SIGKILL ends littlepaws at once: the pets and the terminal's raw mode stay until `reset`. So do SIGINT and SIGQUIT sent to littlepaws itself.
+- Mouse reporting, bracketed paste and keyboard modes that a killed program left on are not reset.
+- A shell that ignores the hang-up keeps littlepaws waiting.
 
 ## How pets look
 
@@ -140,7 +144,7 @@ Time is passed in, never read, so the whole pipeline replays from recorded sessi
 | Recognised by shape | While a cursor position answer is awaited, input is searched for that answer's shape: littlepaws' own is taken out, a program's own is passed on. Otherwise only the hotkey and the one key after it, and mouse reports while play mode is on | Blank, text or unsure, per cell |
 | Reaches pet code as | How many times keys were passed on since the pet last looked, never which keys | Which cells are blank, text or unsure and where the cursor is, trigger numbers and exit statuses, never text |
 | Held in memory | At most an unfinished cursor answer or mouse report, for milliseconds | The visible screen, as the terminal holds it, and no scrollback of the main screen. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet or the badge covers, until it is put back. These buffers are reused, not wiped. The emulator library also keeps the window title and working directory last reported, the payload of the last string sequence (a clipboard write, for example, up to 4 MB), up to 4,096 distinct non-ASCII characters it has seen, and up to 10,000 lines scrolled off the alternate screen (#23). |
-| Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests | To your terminal, unchanged. The shadow's text for a cell a pet or the badge covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. |
+| Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests | To your terminal, unchanged. The shadow's text for a cell a pet or the badge covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. When it leaves it writes a fixed reset of the style, the cursor and the screen, which holds no text. |
 | Stored, logged or sent | Never | Never. littlepaws has no network code. |
 
 Tests hold this line:

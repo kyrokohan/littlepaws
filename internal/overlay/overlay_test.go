@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -355,7 +356,7 @@ func TestStartScrollsOldScreen(t *testing.T) {
 	defer shadow.Close()
 	o := New(&got, shadow)
 	o.Close()
-	if want := "\x1b[3;1H\n\n\n\x1b[H"; got.String() != want {
+	if want := "\x1b[3;1H\n\n\n\x1b[H" + leave; got.String() != want {
 		t.Fatalf("start wrote %q, want %q", got.String(), want)
 	}
 }
@@ -755,8 +756,94 @@ func TestPumpWaitsWhenFull(t *testing.T) {
 	o.Close()
 	pw.Close()
 	<-read
-	if !bytes.Equal(got, data) {
-		t.Fatalf("got %d bytes, want %d, or out of order", len(got), len(data))
+	if !bytes.Equal(got, append(data, leave...)) {
+		t.Fatalf("got %d bytes, want %d, or out of order", len(got), len(data)+len(leave))
+	}
+}
+
+// leave is what Close writes last when the child left nothing on.
+const leave = "\x1b[m\x1b[?25h"
+
+// lockedBuffer is a terminal the writer goroutine writes to while a test reads it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  []byte
+}
+
+func (w *lockedBuffer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.b = append(w.b, p...)
+	return len(p), nil
+}
+
+func (w *lockedBuffer) bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return bytes.Clone(w.b)
+}
+
+// Close leaves the terminal as a shell expects it, whatever a killed child left on: the pets put
+// back first, then the main screen, no synchronized update open, the parser between sequences,
+// the style reset and the cursor shown. A second Close writes nothing.
+func TestCloseLeavesTheTerminalClean(t *testing.T) {
+	for _, c := range []struct{ name, child string }{
+		// A block over "vi": put back after the main screen came back, it would write there.
+		{"alternate screen", "main\r\n\x1b[?1049h\x1b[H\x1b[2Jvim\x1b[?25l\x1b[1;31m"},
+		{"synchronized update", "main\r\n\x1b[?2026h"},
+		{"unfinished sequence", "main\r\n\x1b[3"},
+		{"old screen switch", "main\r\n\x1b[?47h"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var term lockedBuffer
+			shadow := screen.New(20, 6)
+			defer shadow.Close()
+			o := New(&term, shadow)
+			o.Write([]byte(c.child))
+			if c.name == "alternate screen" {
+				o.Show(block(0, 0))
+				for deadline := time.Now().Add(5 * time.Second); !bytes.Contains(term.bytes(), []byte(";48;5;201m")); time.Sleep(time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("the block was not drawn")
+					}
+				}
+			}
+			o.Close()
+			out := term.bytes()
+			o.Close()
+			if again := term.bytes(); len(again) != len(out) {
+				t.Errorf("a second Close wrote %q", again[len(out):])
+			}
+
+			e := cvt.NewEmulator(20, 6)
+			defer e.Close()
+			go io.Copy(io.Discard, e)
+			e.Write(out)
+			// Whatever comes next lands as plain text where the shell left its cursor.
+			e.Write([]byte("ok"))
+			if e.IsAltScreen() {
+				t.Error("left on the alternate screen")
+			}
+			if e.CursorHidden() {
+				t.Error("left the cursor hidden")
+			}
+			for x, r := range "main" {
+				if got := e.CellAt(x, 0).Content; got != string(r) {
+					t.Errorf("the main screen's cell %d is %q, want %q:\n%s", x, got, string(r), e.String())
+				}
+			}
+			for x, r := range "ok" {
+				if got := e.CellAt(x, 1); got.Content != string(r) || got.Style.Fg != nil || got.Style.Attrs != 0 {
+					t.Errorf("cell %d of the next line is %+v, want a plain %q", x, *got, string(r))
+				}
+			}
+			for _, m := range []string{"2026", "47", "1049"} {
+				on, off := bytes.LastIndex(out, []byte("\x1b[?"+m+"h")), bytes.LastIndex(out, []byte("\x1b[?"+m+"l"))
+				if on > off {
+					t.Errorf("left ?%s on", m)
+				}
+			}
+		})
 	}
 }
 
