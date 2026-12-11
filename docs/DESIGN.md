@@ -1,6 +1,6 @@
 # Design
 
-littlepaws starts your shell on a pseudo-terminal and copies every byte through unchanged, both ways, with one exception: the terminal's answers to littlepaws' own question about where the cursor is, which it keeps. It also plays the shell's output onto a shadow copy of the screen, which tells it where text and the cursor are. Between the shell's writes it draws the pet, which may stand in front of text. Before the shell's next bytes go on, it writes the covered text back from the shadow.
+littlepaws starts your shell on a pseudo-terminal and copies every byte through unchanged, both ways, with one exception: the terminal's answers to littlepaws' own question about where the cursor is, which it keeps. It also plays the shell's output onto a shadow copy of the screen, which tells it where text and the cursor are. Between the shell's writes it draws the pet, which may stand in front of text, and a small `lp` badge at the top right. Before the shell's next bytes go on, it writes the covered text back from the shadow.
 
 ```
 keys:    real terminal -> littlepaws -> PTY -> zsh, vim, ...    (copied untouched, less the answers to littlepaws' own cursor question)
@@ -22,20 +22,20 @@ Text is ground. When the text under the pet goes away, after `clear` for example
 
    A cell is sure when it, and everything left of it on its row, is one code point whose width terminals agree on: a narrow character of the basic plane, or a long-standing wide CJK character. Emoji, joined sequences and combining marks are not sure, nor is anything to their right. Pets pass behind those cells.
 5. While pets show, at most one frame goes out per about 8 ms, and the first output after a pause goes out at once. With no pets, or with the pets hidden (`littlepaws shoo`), the child's bytes go on as they are.
-6. Draw nothing new while any of these holds. Pets already drawn are still put back first.
+6. Draw nothing new, pet or badge, while any of these holds. What is already drawn is still put back first.
    - the child has saved the cursor on this screen and not restored it (`ESC 7`, `CSI s`, `?1048`);
    - origin mode, insert mode, a line-drawing character set or an open hyperlink is in effect;
    - the cursor is at the right edge, where it may be waiting to wrap;
    - the shadow may not match this screen: the window was resized, the terminal's cursor is on another row than the shadow's (rule 8), or the child used a sequence the emulator does not follow (shift-out line drawing, insert mode, next line, soft reset, the old `?47` screen switch). This ends at the next full clear of that screen. Re-syncing a resize without a clear comes with #8.
 7. A pet that is not moving, with no output, writes zero bytes, and littlepaws sleeps until the next output, command or end of the pet's rest.
-8. Ask where the cursor is. A terminal can change its screen without telling any program: Cmd+K in Ghostty deletes the rows above the cursor. So a frame that draws pets ends with a cursor position request (`CSI 6 n`) when it leaves none of the child's output waiting, no request of littlepaws' is unanswered, and it carries no output or the first output after a pause. A still pet and a flood ask nothing. The answer is used only if nothing was written since the request.
+8. Ask where the cursor is. A terminal can change its screen without telling any program: Cmd+K in Ghostty deletes the rows above the cursor. So a frame that draws a pet or the badge ends with a cursor position request (`CSI 6 n`) when it leaves none of the child's output waiting, no request of littlepaws' is unanswered, and it carries no output or the first output after a pause. A still pet and a flood ask nothing. The answer is used only if nothing was written since the request.
    - The same row as the shadow's: nothing happens.
-   - The top row, with the shadow's cursor lower and the column as expected: the terminal cleared to the cursor. The shadow drops the rows above its cursor. The next frame writes the shadow's text into every cell a pet touched since the last matching answer, and into the cells the terminal moved those to.
+   - The top row, with the shadow's cursor lower and the column as expected: the terminal cleared to the cursor. The shadow drops the rows above its cursor. The next frame writes the shadow's text into every cell a pet or the badge touched since the last matching answer, and into the cells the terminal moved those to.
    - Any other row: rule 6.
 
    The answer arrives with your keys. `internal/input` takes it out and nothing else. It keeps the order in which littlepaws and the child asked, and passes the child's own answers on untouched. While no answer is awaited it does not look at input. A terminal that never answers is asked once.
 
-Pets never use the last column, where a character leaves the cursor waiting to wrap. At start, littlepaws scrolls the terminal's old screen into scrollback, so the terminal and the blank shadow agree. Pets show on the alternate screen too (vim, less, htop). This relies on the terminal keeping a saved cursor per screen, as Ghostty and xterm do, so frames there leave the shell's alone.
+Pets and the badge never use the last column, where a character leaves the cursor waiting to wrap. At start, littlepaws scrolls the terminal's old screen into scrollback, so the terminal and the blank shadow agree. Pets show on the alternate screen too (vim, less, htop). This relies on the terminal keeping a saved cursor per screen, as Ghostty and xterm do, so frames there leave the shell's alone.
 
 Known limits:
 - Where the shadow is wrong, the text put back is wrong until that text is drawn again. The damage stays in cells a pet crossed.
@@ -75,6 +75,22 @@ Known limits:
 - A pet with no spot off the cursor's row and no room to walk stays where it is.
 - `shoo` reaches only the littlepaws named in its environment: not through ssh, or a shell started without that variable.
 
+## The badge
+
+A two-letter `lp` at the top right shows that littlepaws is on, in orange while the pets show.
+
+- It is two cells, drawn as a pet's are, so every injection rule holds for it.
+- It sits in the two cells before the last column, on the topmost row where both are blank and neither is the cursor's. With no such row it sits on the topmost row where both are sure, and covers text there.
+- It is placed at each look at the screen, at most 12 times a second.
+- A pet passes in front of it.
+
+Known limits:
+- Text that reaches it is covered until the next look, at most a twelfth of a second.
+- While rule 6 holds, the badge is not drawn, and cannot say why.
+- On a background a program painted, its two cells show the terminal's own background.
+- Copying the badge's row copies `lp` with it.
+- Its letters are ASCII, which a character set can redraw. Rule 6 covers line drawing and shift-out; a set reached by a single shift, or through G2 or G3, is not followed.
+
 ## How pets look
 
 A skin is a set of pictures, one for each frame of each pose, all the same size: W columns by H half rows. A pixel is one column by one half row, so a cell holds two, drawn with a half-block character.
@@ -108,11 +124,11 @@ Time is passed in, never read, so the whole pipeline replays from recorded sessi
 
 | | Keys you type | What programs print |
 |---|---|---|
-| Read as content | Never | The cells under a pet are copied, so they can be put back. Changed rows may be matched against triggers built into the binary, and the shell's command marks read (start, finish, exit status) |
+| Read as content | Never | The cells under a pet or the badge are copied, so they can be put back. Changed rows may be matched against triggers built into the binary, and the shell's command marks read (start, finish, exit status) |
 | Recognised by shape | While a cursor position answer is awaited, input is searched for that answer's shape: littlepaws' own is taken out, a program's own is passed on. Otherwise only the hotkey and the one key after it, and mouse reports while play mode is on | Blank, text or unsure, per cell |
 | Reaches pet code as | How many times keys were passed on since the pet last looked, never which keys | Which cells are blank, text or unsure and where the cursor is, trigger numbers and exit statuses, never text |
-| Held in memory | At most an unfinished cursor answer or mouse report, for milliseconds | The visible screen, as the terminal holds it, and no scrollback of the main screen. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet covers, until the pet is put back. These buffers are reused, not wiped. The emulator library also keeps the window title and working directory last reported, the payload of the last string sequence (a clipboard write, for example, up to 4 MB), up to 4,096 distinct non-ASCII characters it has seen, and up to 10,000 lines scrolled off the alternate screen (#23). |
-| Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests | To your terminal, unchanged. The shadow's text for a cell a pet covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. |
+| Held in memory | At most an unfinished cursor answer or mouse report, for milliseconds | The visible screen, as the terminal holds it, and no scrollback of the main screen. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet or the badge covers, until it is put back. These buffers are reused, not wiped. The emulator library also keeps the window title and working directory last reported, the payload of the last string sequence (a clipboard write, for example, up to 4 MB), up to 4,096 distinct non-ASCII characters it has seen, and up to 10,000 lines scrolled off the alternate screen (#23). |
+| Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests | To your terminal, unchanged. The shadow's text for a cell a pet or the badge covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. |
 | Stored, logged or sent | Never | Never. littlepaws has no network code. |
 
 Tests hold this line:

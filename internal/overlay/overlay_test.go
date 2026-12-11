@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -902,6 +903,9 @@ func transparency(t *testing.T, data []byte) {
 	r.listen()
 	s := source(data)
 	ses := &session{tr: r.ov.track}
+	// The badge: two ASCII cells at the top right, shown from the start and in every Show.
+	badge := []Cell{{X: cols - 3, Glyph: 'l', FG: 215, NoBG: true}, {X: cols - 2, Glyph: 'p', FG: 215, NoBG: true}}
+	r.ov.Show(badge)
 	for len(s) > 0 {
 		tok := []byte(token(&s, cols, rows, ses))
 		for len(tok) > 0 {
@@ -913,7 +917,7 @@ func transparency(t *testing.T, data []byte) {
 			tok = tok[n:]
 			switch s.next() % 4 {
 			case 0:
-				var cells []Cell
+				cells := slices.Clone(badge)
 				for range 1 + s.next()%4 {
 					c := Cell{X: s.next() % cols, Y: s.next() % rows, FG: 15, BG: 201}
 					g := s.next() % 3

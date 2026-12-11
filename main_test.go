@@ -287,7 +287,8 @@ func TestCatLivesOnScreen(t *testing.T) {
 	thinkUntil(t, w, "on the line", func(c critter) bool {
 		return !c.body.Air && c.body.Y == 8 && c.mind.Pose == skin.Idle
 	})
-	for deadline := time.Now().Add(5 * time.Second); !bytes.Contains(term.bytes(), []byte(";38;5;215")); time.Sleep(10 * time.Millisecond) {
+	// The nose: the badge is orange too.
+	for deadline := time.Now().Add(5 * time.Second); !bytes.Contains(term.bytes(), []byte(";5;211")); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the cat was never drawn")
 		}
@@ -303,20 +304,22 @@ func TestCatLivesOnScreen(t *testing.T) {
 	}
 	term.settled(t)
 	out := term.bytes()
-	if _, after, _ := bytes.Cut(out, []byte("\x1b[2J")); !bytes.Contains(after, []byte(";38;5;215")) {
+	if _, after, _ := bytes.Cut(out, []byte("\x1b[2J")); !bytes.Contains(after, []byte(";5;211")) {
 		t.Fatal("the cat was not drawn after the clear")
 	}
 
 	if err := ov.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ref, got := cvt.NewEmulator(cols, rows), cvt.NewEmulator(cols, rows)
+	sameAsChild(t, cols, rows, child, term.bytes())
+}
+
+// sameAsChild checks that a terminal fed out shows what one fed only the child's bytes does.
+func sameAsChild(t *testing.T, cols, rows int, child string, out []byte) {
+	t.Helper()
+	ref, got := emulate(cols, rows, []byte(child)), emulate(cols, rows, out)
 	defer ref.Close()
 	defer got.Close()
-	go io.Copy(io.Discard, ref)
-	go io.Copy(io.Discard, got)
-	ref.Write([]byte(child))
-	got.Write(term.bytes())
 	if rc, gc := ref.CursorPosition(), got.CursorPosition(); rc != gc {
 		t.Errorf("cursor at %v, want %v", gc, rc)
 	}
@@ -327,6 +330,14 @@ func TestCatLivesOnScreen(t *testing.T) {
 			}
 		}
 	}
+}
+
+// emulate is a terminal that has been fed out.
+func emulate(cols, rows int, out []byte) *cvt.Emulator {
+	e := cvt.NewEmulator(cols, rows)
+	go io.Copy(io.Discard, e)
+	e.Write(out)
+	return e
 }
 
 // A resting cat with no output writes nothing.
@@ -497,4 +508,105 @@ func TestToggleHides(t *testing.T) {
 	}
 	<-nudge
 	show("resting")
+}
+
+// terrain is a screen drawn in -debug-grid's alphabet: . blank, # text, ? unsure, @ the cursor on
+// a blank cell.
+func terrain(rows ...string) pet.Terrain {
+	t := pet.Terrain{Cols: len(rows[0]), Rows: len(rows), CursorX: -1, CursorY: -1}
+	for y, row := range rows {
+		for x, ch := range row {
+			k := pet.Blank
+			switch ch {
+			case '#':
+				k = pet.Text
+			case '?':
+				k = pet.Unsure
+			case '@':
+				t.CursorX, t.CursorY = x, y
+			}
+			t.Cells = append(t.Cells, k)
+		}
+	}
+	return t
+}
+
+// The badge takes the two cells before the last column on the topmost row where both are blank,
+// else the topmost where both are sure, never the cursor's cell; grey while the pets are hidden.
+func TestBadgeCells(t *testing.T) {
+	at := func(y int, fg uint8) []overlay.Cell {
+		return []overlay.Cell{{X: 5, Y: y, Glyph: 'l', FG: fg, NoBG: true}, {X: 6, Y: y, Glyph: 'p', FG: fg, NoBG: true}}
+	}
+	for _, tc := range []struct {
+		name   string
+		screen []string
+		hidden bool
+		want   []overlay.Cell
+	}{
+		{"blank", []string{"........", "........", "........"}, false, at(0, 215)},
+		{"last column ignored", []string{".......#", "........", "........"}, false, at(0, 215)},
+		{"text under l", []string{".....#..", "........", "........"}, false, at(1, 215)},
+		{"text under p", []string{"......#.", "........", "........"}, false, at(1, 215)},
+		{"two rows full", []string{"########", "########", "........"}, false, at(2, 215)},
+		{"cursor on p", []string{"......@.", "........", "........"}, false, at(1, 215)},
+		{"every row full", []string{"########", "########", "########"}, false, at(0, 215)},
+		{"full, unsure in row 0", []string{"######?#", "########", "########"}, false, at(1, 215)},
+		{"full, cursor in row 0", []string{"#####@##", "########", "########"}, false, at(1, 215)},
+		{"all unsure", []string{"????????", "????????"}, false, nil},
+		{"two columns", []string{"..", ".."}, false, nil},
+		{"hidden", []string{"........", "........"}, true, at(0, 244)},
+	} {
+		if got := badgeCells(nil, terrain(tc.screen...), tc.hidden); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Through the real overlay: the badge is listed before the cat, moves down when text reaches it,
+// is put back while the child has a saved cursor, and leaves the terminal as the child left it.
+func TestBadgeOnScreen(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "")
+	const cols, rows = 40, 12
+	shadow := screen.New(cols, rows)
+	defer shadow.Close()
+	var term lockedBuffer
+	ov := overlay.New(&term, shadow)
+	w, err := newPets(ov, shadow, skin.Cat, noKeys, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badgeAt := func(y int) {
+		t.Helper()
+		w.step(pet.Tick)
+		if want := badgeCells(nil, terrain(strings.Repeat(".", cols)), false); len(w.cells) < 2 ||
+			w.cells[0] != (overlay.Cell{X: want[0].X, Y: y, Glyph: 'l', FG: badgeShown, NoBG: true}) ||
+			w.cells[1] != (overlay.Cell{X: want[1].X, Y: y, Glyph: 'p', FG: badgeShown, NoBG: true}) {
+			t.Fatalf("want the badge first, on row %d: %+v", y, w.cells)
+		}
+	}
+	shows := func(what string, want bool) {
+		t.Helper()
+		term.settled(t)
+		e := emulate(cols, rows, term.bytes())
+		defer e.Close()
+		if got := e.CellAt(cols-3, 1).Content == "l"; got != want {
+			t.Fatalf("%s: the terminal shows the badge %t, want %t\n%s", what, got, want, e.String())
+		}
+	}
+
+	badgeAt(0)
+	child := strings.Repeat("#", cols-1) + "\r\n"
+	ov.Write([]byte(child))
+	badgeAt(1)
+	shows("after a full first line", true)
+	ov.Write([]byte("\x1b7"))
+	shows("with a saved cursor", false)
+	ov.Write([]byte("\x1b8"))
+	child += "\x1b7\x1b8"
+	shows("restored", true)
+
+	if err := ov.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sameAsChild(t, cols, rows, child, term.bytes())
 }

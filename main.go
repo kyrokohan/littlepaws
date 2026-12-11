@@ -199,7 +199,8 @@ func (w *pets) step(dt time.Duration) time.Duration {
 	s := pet.Senses{Keys: int(k - w.seen)}
 	w.seen = k
 	rest := time.Duration(math.MaxInt64)
-	w.cells = w.cells[:0]
+	// The badge goes first, so a pet passing over it is drawn in front.
+	w.cells = badgeCells(w.cells[:0], w.t, false)
 	for i := range w.all {
 		c := &w.all[i]
 		w.taken = w.taken[:0]
@@ -214,6 +215,37 @@ func (w *pets) step(dt time.Duration) time.Duration {
 	}
 	w.ov.Show(w.cells)
 	return rest
+}
+
+// The badge's colours: the cat's coat while the pets show, mid grey while they are hidden.
+const (
+	badgeShown  = 215
+	badgeHidden = 244
+)
+
+// badgeCells appends the lp badge for the screen t shows, grey while the pets are hidden. It sits
+// in the two cells before the last column, on the topmost row where both are blank, else the
+// topmost where both are sure, and never on the cursor's cell, which the overlay would not draw.
+func badgeCells(dst []overlay.Cell, t pet.Terrain, hidden bool) []overlay.Cell {
+	if t.Cols < 3 {
+		return dst
+	}
+	fg := uint8(badgeShown)
+	if hidden {
+		fg = badgeHidden
+	}
+	x := t.Cols - 3
+	for _, most := range [...]pet.Kind{pet.Blank, pet.Text} {
+		fits := func(x, y int) bool { return t.At(x, y) <= most && (x != t.CursorX || y != t.CursorY) }
+		for y := range t.Rows {
+			if fits(x, y) && fits(x+1, y) {
+				return append(dst,
+					overlay.Cell{X: x, Y: y, Glyph: 'l', FG: fg, NoBG: true},
+					overlay.Cell{X: x + 1, Y: y, Glyph: 'p', FG: fg, NoBG: true})
+			}
+		}
+	}
+	return dst
 }
 
 // hide takes the pets off the screen, putting back what they covered.

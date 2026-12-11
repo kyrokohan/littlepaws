@@ -6,8 +6,8 @@ import (
 )
 
 // Cell is one terminal cell of a pet: a glyph in two xterm-256 colours, or on the terminal's own
-// background with NoBG. Glyphs are spaces or characters outside ASCII, which no character set the
-// child designates remaps.
+// background with NoBG. A character set the child designates can redraw ASCII glyphs, such as the
+// badge's letters; rule 6 holds drawing off under line drawing and shift-out.
 type Cell struct {
 	X, Y   int
 	Glyph  rune
