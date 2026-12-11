@@ -98,12 +98,12 @@ doooookoko
 ...w..w...
 
 cat4 idle 1
-     ▀▄   ▄▀
+      ▄   ▄
 ▀      ▀ ▀
  ▀ ▀   ▀▀▀ ▀
   ▀▀▀▀▀▀▀▀▀
 .....o.....o
-.....eo...oe
+.....oo...oo
 d....ooooooo
 o....ookokoo
 .oodooowpwoo
@@ -112,12 +112,12 @@ o....ookokoo
 ...ww...ww..
 
 cat4 walk 1
-     ▀▄   ▄▀
+      ▄   ▄
 ▀      ▀ ▀
  ▀ ▀   ▀▀▀ ▀
   ▀▀▀▀▀▀▀▀▀
 .....o.....o
-.....eo...oe
+.....oo...oo
 d....ooooooo
 o....ookokoo
 .oodooowpwoo
@@ -126,12 +126,12 @@ o....ookokoo
 ...ww...ww..
 
 cat4 walk 2
-     ▀▄   ▄▀
+      ▄   ▄
 ▄      ▀ ▀
 ▀▀ ▀   ▀▀▀ ▀
   ▀▀▀▀▀▀▀▀▀
 .....o.....o
-.....eo...oe
+.....oo...oo
 .....ooooooo
 d....ookokoo
 ooodooowpwoo
@@ -140,12 +140,12 @@ ooodooowpwoo
 ....ww.ww...
 
 cat4 jump 1
-     ▀▄   ▄▀
+      ▄   ▄
 ▄▄     ▀ ▀
  ▀ ▀   ▀▀▀ ▀
  ▀▀▀▀▀▀▀▀▀▀
 .....o.....o
-.....eo...oe
+.....oo...oo
 .....ooooooo
 do...ookokoo
 .oodooowpwoo
@@ -154,12 +154,12 @@ do...ookokoo
 .w..........
 
 cat4 fall 1
-▀    ▀▄   ▄▀
+▀     ▄   ▄
        ▀ ▀
    ▀   ▀▀▀ ▀
  ▀▀▀▀▀▀▀▀▀▀
 d....o.....o
-o....eo...oe
+o....oo...oo
 o....ooooooo
 o....ookokoo
 .oodooowpwoo
@@ -169,12 +169,12 @@ o....ookokoo
 
 cat4 land 1
      ▄     ▄
-     ▀ ▄▄▄ ▀
+       ▄▄▄
 ▀▄▄▄▄  ▀▀▀
   ▀▀    ▀▀
 ............
 .....o.....o
-.....eo...oe
+.....oo...oo
 .....ooooooo
 d....ookokoo
 .oodooowpwoo
@@ -182,12 +182,12 @@ d....ookokoo
 .owwoooowwo.
 
 cat4 sit 1
-     ▀▄   ▄▀
+      ▄   ▄
        ▀ ▀
    ▄   ▀▀▀ ▀
  ▄     ▀▀▀▀
 .....o.....o
-.....eo...oe
+.....oo...oo
 .....ooooooo
 .....ookokoo
 ....ooowpwoo
@@ -198,24 +198,24 @@ cat4 sit 1
 cat4 sleep 1
 
     ▄     ▄
-  ▄▄▀ ▄▄▄ ▀
+  ▄▄  ▄▄▄
  ▄▀   ▀▀▀
 ............
 ............
 ............
 ....o.....o.
-....eo...oe.
+....oo...oo.
 ..ooooooooo.
 ..oooododoo.
 .ddooowpwoo.
 
 cat4 startled 1
-     ▀▄   ▄▀
+      ▄   ▄
  ▄  ▄  ▀ ▀
  ▀     ▀▀▀▀▀
    ▀ ▀  ▀ ▀
 d....o.....o
-d....eo...oe
+d....oo...oo
 d.oo.ooooooo
 dooooookokoo
 .oooooowpwoo
