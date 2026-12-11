@@ -39,6 +39,7 @@ type Screen struct {
 	maxPending int          // how much may wait before Write catches up
 	p          *ansi.Parser // follows cvt's parser, to know where its sequences end
 	margins    [2]bool      // per screen: a scroll region or side margins may be set
+	re         *relearner
 	scratch    []byte
 	fed        int // bytes written to cvt, for tests
 }
@@ -58,6 +59,7 @@ func New(cols, rows int) *Screen {
 	emu.RegisterCsiHandler('r', s.region)
 	emu.RegisterCsiHandler('s', s.sideMargins)
 	emu.RegisterEscHandler('c', s.reset)
+	s.re = relearn(emu)
 	restoreOnCSIu(emu)
 	noWrapLeftOnAltExit(emu)
 	return s
@@ -130,6 +132,114 @@ func (s *Screen) Resize(cols, rows int) {
 	s.emu.Resize(cols, rows)
 	// cvt gives both screens whole margins on a resize.
 	s.margins = [2]bool{}
+	s.re.resize()
+}
+
+// mark stands in for a cell the shadow lost track of: U+FFFD, which sure rejects.
+var mark = uv.Cell{Content: "\uFFFD", Width: 1}
+
+// Forget starts the screen in use again after a resize, with its cursor at x, y as the terminal
+// answered: every cell is unsure until the child writes or erases it (rule 9). It reports false,
+// changing nothing, inside a sequence.
+func (s *Screen) Forget(x, y int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncLocked()
+	if s.p.State() != parser.GroundState {
+		return false
+	}
+	s.re.forget()
+	s.feed(fmt.Appendf(s.scratch[:0], "\x1b[%d;%dH", y+1, x+1))
+	return true
+}
+
+// relearner forgets a screen after a resize, at the child's first cursor position or the
+// terminal's answer (rule 9): the terminal moved its text in ways the shadow cannot follow.
+type relearner struct {
+	emu     *cvt.Emulator
+	resized [2]bool // per screen: resized, and not yet forgotten
+	cleared [2]bool // per screen: fully cleared since the resize
+}
+
+// relearn has a relearner follow emu, through handlers that run before cvt's own.
+func relearn(emu *cvt.Emulator) *relearner {
+	r := &relearner{emu: emu}
+	emu.RegisterCsiHandler('H', r.position)
+	emu.RegisterCsiHandler('f', r.position)
+	emu.RegisterCsiHandler('J', r.erase)
+	emu.RegisterCsiHandler(ansi.Command('?', 0, 'h'), r.altEntered)
+	emu.RegisterEscHandler('c', r.reset)
+	return r
+}
+
+func (r *relearner) active() int {
+	if r.emu.IsAltScreen() {
+		return 1
+	}
+	return 0
+}
+
+// resize notes that both screens were resized.
+func (r *relearner) resize() { r.resized, r.cleared = [2]bool{true, true}, [2]bool{} }
+
+// forget marks every cell of the screen in use unsure, unless it was fully cleared since the
+// resize and is still blank, and ends the resize for it. The marks are cells, so they move as the
+// terminal moves the text it has there.
+func (r *relearner) forget() {
+	i := r.active()
+	r.resized[i] = false
+	cols, rows := r.emu.Width(), r.emu.Height()
+	// shortcut: erases between the clear and the first position may land on other rows in the
+	// terminal, where the shadow then calls text blank; upgrade if a leftover is seen after one.
+	if r.cleared[i] {
+		blank := true
+		for y := range rows {
+			for x := range cols {
+				blank = blank && kind(r.emu.CellAt(x, y)) == Blank
+			}
+		}
+		if blank {
+			return
+		}
+	}
+	for y := range rows {
+		for x := range cols {
+			r.emu.SetCell(x, y, &mark)
+		}
+	}
+}
+
+// position forgets the screen at the child's first cursor position after a resize: there the
+// terminal's cursor and the shadow's are on the same cell.
+func (r *relearner) position(ansi.Params) bool {
+	if r.resized[r.active()] {
+		r.forget()
+	}
+	return false
+}
+
+// erase notes a full clear after a resize.
+func (r *relearner) erase(p ansi.Params) bool {
+	if n, _, _ := p.Param(0, 0); n == 2 && r.resized[r.active()] {
+		r.cleared[r.active()] = true
+	}
+	return false
+}
+
+// altEntered ends a resize for the alternate screen as it is entered, blank in the terminal too.
+func (r *relearner) altEntered(p ansi.Params) bool {
+	p.ForEach(0, func(_, mode int, _ bool) {
+		if mode == 1049 || mode == 1047 {
+			r.resized[1] = false
+		}
+	})
+	return false
+}
+
+// reset ends both resizes: RIS clears both screens and homes the cursor.
+func (r *relearner) reset() bool {
+	r.resized, r.cleared = [2]bool{}, [2]bool{}
+	return false
 }
 
 // Size is the shadow's size.

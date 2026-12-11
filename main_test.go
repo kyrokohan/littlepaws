@@ -712,3 +712,35 @@ func TestBadgeOnScreen(t *testing.T) {
 	}
 	sameAsChild(t, cols, rows, child, term.bytes())
 }
+
+// Through the real overlay: after a resize to 30 columns and the child's home and clear, the badge
+// comes back at the new right edge once the resize has settled, with no step needed after.
+func TestBadgeReturnsAfterResize(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "")
+	shadow := screen.New(20, 6)
+	defer shadow.Close()
+	var term lockedBuffer
+	ov := overlay.New(&term, shadow)
+	w, err := newPets(ov, shadow, skin.Cat, noKeys, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.step(pet.Tick)
+	term.settled(t)
+	ov.Resize(30, 6)
+	ov.Write([]byte("\x1b[H\x1b[2J"))
+	w.step(pet.Tick)
+	if len(w.cells) < 2 || w.cells[0].X != 27 || w.cells[0].Y != 0 {
+		t.Fatalf("the badge is placed at %+v, want 27,0", w.cells[:min(len(w.cells), 2)])
+	}
+	time.Sleep(300 * time.Millisecond)
+	term.settled(t)
+	e := emulate(30, 6, term.bytes())
+	defer e.Close()
+	if e.CellAt(27, 0).Content != "l" || e.CellAt(28, 0).Content != "p" {
+		t.Fatalf("the terminal has no badge at 27,0 after the resize settled:\n%s", e.String())
+	}
+	if err := ov.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

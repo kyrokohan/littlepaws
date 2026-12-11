@@ -9,17 +9,20 @@ import (
 // unsafe: inside a sequence, modes that a cursor save and restore does not undo, and screens the
 // shadow may have wrong (rule 6 in docs/DESIGN.md).
 type tracker struct {
-	p      *ansi.Parser
-	alt    bool    // the alternate screen is on
-	saved  [2]bool // per screen, main then alternate: the child saved the cursor and has not restored it
-	lost   [2]bool // per screen: the shadow may not match it until it is fully cleared
-	origin bool    // origin mode: positions count from the scroll region
-	insert bool    // insert mode: a character drawn pushes text right
-	g0     bool    // G0 is not ASCII, as for line drawing
-	shift  bool    // shifted out to G1
-	link   bool    // a hyperlink is open
-	old47  bool    // the old screen switch ?47, which cvt does not follow, is on
-	sync   bool    // the child's own synchronized update is open
+	p     *ansi.Parser
+	alt   bool    // the alternate screen is on
+	saved [2]bool // per screen, main then alternate: the child saved the cursor and has not restored it
+	lost  [2]bool // per screen: the shadow may not match it until it is fully cleared
+	// per screen: the window was resized, and the shadow has not been started again from a cell
+	// where its cursor is the terminal's (rule 9)
+	resized [2]bool
+	origin  bool // origin mode: positions count from the scroll region
+	insert  bool // insert mode: a character drawn pushes text right
+	g0      bool // G0 is not ASCII, as for line drawing
+	shift   bool // shifted out to G1
+	link    bool // a hyperlink is open
+	old47   bool // the old screen switch ?47, which cvt does not follow, is on
+	sync    bool // the child's own synchronized update is open
 
 	semis  int  // semicolons so far in the string sequence being parsed
 	oscURI bool // the string sequence has bytes after its second semicolon: an OSC 8 with a URI
@@ -117,6 +120,11 @@ func (t *tracker) screen() int {
 
 // unsafe reports a state in which nothing new may be drawn.
 func (t *tracker) unsafe() bool {
+	return t.resized[t.screen()] || t.held()
+}
+
+// held reports a state of rule 6 other than a resize, in which rule 9's request waits too.
+func (t *tracker) held() bool {
 	s := t.screen()
 	return t.saved[s] || t.lost[s] || t.origin || t.insert || t.g0 || t.shift || t.link || t.old47
 }
@@ -166,7 +174,7 @@ func (t *tracker) esc(cmd ansi.Cmd) {
 		t.lost[s] = true
 	case 'c': // RIS: the terminal and the shadow start again, and it may end a synchronized update
 		t.softReset()
-		t.alt, t.saved, t.lost = false, [2]bool{}, [2]bool{}
+		t.alt, t.saved, t.lost, t.resized = false, [2]bool{}, [2]bool{}, [2]bool{}
 		t.link, t.old47, t.sync = false, false, false
 		t.syncEnds = append(t.syncEnds, t.cur)
 	}
@@ -191,6 +199,9 @@ func (t *tracker) csi(cmd ansi.Cmd, params ansi.Params) {
 		t.saved[t.screen()] = true
 	case prefix == 0 && final == 'u' && len(params) == 0: // SCORC; with a prefix it is the kitty keyboard protocol
 		t.saved[t.screen()] = false
+	case prefix == 0 && (final == 'H' || final == 'f'):
+		// The shadow forgets this screen here, at the same byte (screen.relearner).
+		t.resized[t.screen()] = false
 	case prefix == 0 && final == 'J':
 		if n, _, _ := params.Param(0, 0); n == 2 {
 			t.lost[t.screen()] = false
@@ -214,7 +225,7 @@ func (t *tracker) csi(cmd ansi.Cmd, params ansi.Params) {
 				t.alt = on
 				if on {
 					// Entered, the alternate screen is blank in the terminal and the shadow.
-					t.lost[1] = false
+					t.lost[1], t.resized[1] = false, false
 				}
 			case prefix == '?' && mode == 1048:
 				t.saved[t.screen()] = on

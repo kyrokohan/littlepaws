@@ -46,6 +46,7 @@ func TestTrackerStates(t *testing.T) {
 			{"alt", tr.alt}, {"saved", tr.saved[0]}, {"savedAlt", tr.saved[1]}, {"lost", tr.lost[0]},
 			{"lostAlt", tr.lost[1]}, {"origin", tr.origin}, {"insert", tr.insert}, {"g0", tr.g0},
 			{"shift", tr.shift}, {"link", tr.link}, {"old47", tr.old47}, {"sync", tr.sync},
+			{"resized", tr.resized[0]}, {"resizedAlt", tr.resized[1]},
 		} {
 			if s.on {
 				f = append(f, s.name)
@@ -106,6 +107,32 @@ func TestTrackerStates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := newTracker()
+			tr.feed([]byte(tc.out))
+			if got := state(tr); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// After a resize: only the child's first cursor position on a screen ends it there (rule 9).
+	for _, tc := range []struct {
+		name, pre, out, want string
+	}{
+		{"resized", "", "", "resized resizedAlt"},
+		{"a position ends it", "", "\x1b[3;4H", "resizedAlt"},
+		{"so does CSI f", "", "\x1b[f", "resizedAlt"},
+		{"a clear does not", "", "\x1b[2J", "resized resizedAlt"},
+		{"a row move does not", "", "\x1b[5d", "resized resizedAlt"},
+		{"a restore does not", "", "\x1b8", "resized resizedAlt"},
+		{"with an intermediate it is something else", "", "\x1b[1 H", "resized resizedAlt"},
+		{"a position on the alternate screen", "\x1b[?1049h", "\x1b[H", "alt saved resized"},
+		{"and then on the main screen", "\x1b[?1049h", "\x1b[H\x1b[?1049l\x1b[H", ""},
+		{"entering the alternate screen ends it there", "", "\x1b[?1049h", "alt saved resized"},
+		{"reset ends both", "", "\x1bc", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newTracker()
+			tr.feed([]byte(tc.pre))
+			tr.resized = [2]bool{true, true}
 			tr.feed([]byte(tc.out))
 			if got := state(tr); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)

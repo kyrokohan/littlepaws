@@ -20,6 +20,10 @@ const (
 	interval = 8 * time.Millisecond
 	// maxQueue is how much of the child's output may wait for the terminal before the child waits.
 	maxQueue = 1 << 20
+	// settle is how long after the last resize nothing is drawn, so a drag leaves no trail.
+	settle = 250 * time.Millisecond
+	// hush is how long the child must have been quiet before rule 9's request goes.
+	hush = 16 * time.Millisecond
 )
 
 // Overlay sits in the output path. Write, the pump, plays the child's output onto the shadow and
@@ -58,6 +62,11 @@ type Overlay struct {
 	touched []bool          // per cell: a pet drew there, or a put-back may have, since the last matching answer
 	repair  bool            // the terminal cleared to the cursor: the next frame is due now
 
+	// Rule 9: after a resize, a screen is started again from the child's first cursor position or
+	// from the terminal's answer to one request of ours, sent alone.
+	resizedAt time.Time // when the window last changed size
+	askedOnce bool      // rule 9's request went since the child last wrote
+
 	wake  chan struct{}   // nudges the writer
 	nudge chan<- struct{} // told of output and resizes, for the pets' loop; nil: no one
 	done  chan struct{}   // closed once the writer has sent its last frame
@@ -68,9 +77,10 @@ type Overlay struct {
 // expectation is what the terminal should answer to our request: the shadow's cursor when it
 // was asked, and gen then.
 type expectation struct {
-	x, y  int
-	colOK bool // the cursor's row is sure up to the cursor, so its column is comparable
-	gen   uint64
+	x, y    int
+	colOK   bool // the cursor's row is sure up to the cursor, so its column is comparable
+	gen     uint64
+	relearn bool // rule 9's request, sent alone: the answer is where the screen starts again
 }
 
 // part ends at end in the frame and is the child's bytes or ours.
@@ -132,6 +142,7 @@ func (o *Overlay) pumpLocked(p []byte) {
 	o.shadow.Write(p)
 	o.lastIn = o.now()
 	o.gen++
+	o.askedOnce = false
 	before := o.track.lastGround
 	o.track.feed(p)
 	switch {
@@ -176,13 +187,14 @@ func (o *Overlay) failLocked(v any, stack []byte) {
 
 // Resize follows a new terminal size. The terminal may have reflowed its text, so pets drawn
 // before are forgotten rather than put back, where other text may now be, and neither screen is
-// trusted again until it is fully cleared.
+// trusted again until rule 9 starts it again.
 func (o *Overlay) Resize(cols, rows int) {
 	o.mu.Lock()
 	changed := o.guardLocked(func() bool { return o.resizeLocked(cols, rows) })
 	nudge := o.nudge
 	o.mu.Unlock()
 	if changed {
+		o.kick()
 		tell(nudge)
 	}
 }
@@ -197,7 +209,8 @@ func (o *Overlay) resizeLocked(cols, rows int) bool {
 	}
 	o.shadow.Resize(cols, rows)
 	o.drawn, o.under, o.repeat = nil, o.under[:0], o.repeat[:0]
-	o.track.lost = [2]bool{true, true}
+	o.track.resized = [2]bool{true, true}
+	o.resizedAt = o.now()
 	o.gen++
 	o.touched, o.repair = nil, false
 	return true
@@ -245,8 +258,12 @@ func (o *Overlay) cursorAtLocked(x, y int) bool {
 	o.open = false
 	e := o.expect
 	if e.gen != o.gen || o.closed {
-		// Output, a frame or a resize came between: the next frame that may ask does.
-		return false
+		// Output, a frame or a resize came between: the next frame that may ask does, and rule 9's
+		// request, which waited for this answer, may go.
+		return o.track.resized[o.track.screen()]
+	}
+	if e.relearn {
+		return o.relearnAtLocked(x, y)
 	}
 	switch {
 	case y == e.y:
@@ -264,12 +281,23 @@ func (o *Overlay) cursorAtLocked(x, y int) bool {
 		o.rebuildLocked(e.y)
 		return true
 	default:
-		// The shadow is wrong in a way not known: as after a resize.
+		// The shadow is wrong in a way not known, until the next full clear.
 		o.track.lost[o.track.screen()] = true
 		o.drawn, o.under, o.repeat = nil, o.under[:0], o.repeat[:0]
 		o.touched = o.touched[:0]
 		return false
 	}
+}
+
+// relearnAtLocked starts the screen in use again from the terminal's answer to rule 9's request,
+// and reports a frame due. An answer in the last two columns is dropped: a wrap may be waiting
+// there that the answer does not show, and cvt reports a wide character at the edge one short.
+func (o *Overlay) relearnAtLocked(x, y int) bool {
+	if cols, _ := o.shadow.Size(); x >= cols-2 || !o.shadow.Forget(x, y) {
+		return false
+	}
+	o.track.resized[o.track.screen()] = false
+	return true
 }
 
 // rebuildLocked makes the next put-back write the shadow's text, after it dropped d rows, into
@@ -468,7 +496,7 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 		return b, wait, false
 	}
 	var cells []Cell
-	if cut && !o.closed {
+	if cut && !o.closed && !now.Before(o.resizedAt.Add(settle)) {
 		cells = o.allowedLocked()
 	}
 
@@ -480,7 +508,8 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 		if len(q) > 0 {
 			o.gen++
 		}
-		return b, 0, o.closed
+		b, next = o.relearnLocked(b, now)
+		return b, next, o.closed
 	}
 	if n == 0 && slices.Equal(cells, o.drawn) && !o.repair {
 		return b, o.tailWaitLocked(now), false
@@ -529,6 +558,39 @@ func (o *Overlay) composeLocked(now time.Time) (b []byte, next time.Duration, la
 		o.expect = expectation{x: x, y: y, colOK: x == 0 || o.shadow.At(x-1, y) != screen.Unsure, gen: o.gen}
 	}
 	return b, o.tailWaitLocked(now), o.closed
+}
+
+// relearnLocked appends rule 9's request when it is due, and reports how long until something of
+// a resize falls due: the settle's end, or the request. The request goes alone, once the child
+// has been quiet, with nothing queued, no other state of rule 6 holding and no request of ours
+// open, and once only until the child writes again.
+func (o *Overlay) relearnLocked(b []byte, now time.Time) ([]byte, time.Duration) {
+	if o.closed {
+		return b, 0
+	}
+	settled := o.resizedAt.Add(settle)
+	if !o.track.resized[o.track.screen()] {
+		if wait := settled.Sub(now); wait > 0 && len(o.want) > 0 {
+			return b, wait
+		}
+		return b, 0
+	}
+	if o.asked == nil || o.open || o.askedOnce || len(o.queue) > 0 || !o.track.ground() || o.track.held() {
+		return b, 0
+	}
+	due := settled
+	if t := o.lastIn.Add(hush); t.After(due) {
+		due = t
+	}
+	if wait := due.Sub(now); wait > 0 {
+		return b, wait
+	}
+	o.asked(true)
+	b = append(b, "\x1b[6n"...)
+	o.parts = append(o.parts, part{end: len(b)})
+	o.open, o.askedOnce = true, true
+	o.expect = expectation{gen: o.gen, relearn: true}
+	return b, 0
 }
 
 // appendPetsLocked appends, between one cursor save and restore, the drawn pets put back if back
