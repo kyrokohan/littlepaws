@@ -148,13 +148,17 @@ func loop(step func(dt time.Duration) time.Duration, nudge <-chan struct{}) {
 	due := last
 	timer := time.NewTimer(0)
 	for {
+		// Nudges are heard only while asleep: a flood nudges on every chunk, and waking for each
+		// costs it speed.
+		var wake <-chan struct{}
+		if next := last.Add(pet.Tick); next.Before(due) {
+			wake = nudge
+		}
 		select {
 		case <-timer.C:
-		case <-nudge:
-			if next := last.Add(pet.Tick); next.Before(due) {
-				due = next
-				timer.Reset(time.Until(due))
-			}
+		case <-wake:
+			due = last.Add(pet.Tick)
+			timer.Reset(time.Until(due))
 			continue
 		}
 		now := time.Now()
