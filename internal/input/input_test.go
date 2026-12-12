@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/kyrokohan/littlepaws/internal/control"
 )
 
 // clock is a fake clock with timers fired by hand.
@@ -30,14 +32,15 @@ func (c *clock) fire() {
 // harness is a filter writing to a buffer, on a fake clock, noting the answers it hands on.
 type harness struct {
 	*Filter
-	clk     *clock
-	out     bytes.Buffer
-	answers [][2]int
+	clk      *clock
+	out      bytes.Buffer
+	answers  [][2]int
+	commands []control.Command
 }
 
 func newHarness() *harness {
 	h := &harness{clk: &clock{t: time.Unix(1_000_000, 0)}}
-	h.Filter = newFilter(func(x, y int) { h.answers = append(h.answers, [2]int{x, y}) }, h.clk.now, h.clk.after)
+	h.Filter = newFilter(func(x, y int) { h.answers = append(h.answers, [2]int{x, y}) }, func(c control.Command) { h.commands = append(h.commands, c) }, h.clk.now, h.clk.after)
 	h.To(&h.out)
 	return h
 }
@@ -99,6 +102,58 @@ func TestFilter(t *testing.T) {
 				t.Fatalf("out %q answers %v, want %q %v", h.out.String(), h.answers, tc.out, tc.answers)
 			}
 		})
+	}
+}
+
+func TestHotkey(t *testing.T) {
+	const ctrl, csiu, other = "\x1d", "\x1b[93;5u", "\x1b[27;5;93~"
+	hide := []control.Command{control.ToggleHide}
+	for _, tc := range []struct {
+		name     string
+		asked    bool // one request of ours awaits an answer
+		reads    []string
+		fire     bool // the timers fire after the reads
+		out      string
+		commands []control.Command
+		keys     uint64
+	}{
+		{"the byte, then s", false, []string{ctrl, "s"}, false, "", hide, 0},
+		{"CSI u, then s", false, []string{csiu, "s"}, false, "", hide, 0},
+		{"modifyOtherKeys, then s", false, []string{other, "s"}, false, "", hide, 0},
+		{"twice sends the first", false, []string{csiu, ctrl}, false, csiu, nil, 1},
+		{"an unknown key goes on after it", false, []string{ctrl, "x"}, false, ctrl + "x", nil, 1},
+		{"s with more after it is no command", false, []string{ctrl, "sx"}, false, ctrl + "sx", nil, 1},
+		{"inside a larger read", false, []string{"a" + ctrl, ctrl + "s"}, false, "a" + ctrl + ctrl + "s", nil, 2},
+		{"s alone is a key", false, []string{"s"}, false, "s", nil, 1},
+		{"waits for the next key", false, []string{"a", ctrl}, false, "a", nil, 1},
+		{"our answer is not the next key", true, []string{ctrl, "\x1b[3;4R", "s"}, false, "", hide, 0},
+		{"a held escape goes on after it", true, []string{ctrl, "\x1b"}, true, ctrl + "\x1b", nil, 1},
+	} {
+		h := newHarness()
+		if tc.asked {
+			h.Asked(true)
+		}
+		for _, r := range tc.reads {
+			h.write(r)
+		}
+		if tc.fire {
+			h.clk.fire()
+		}
+		if got := h.out.String(); got != tc.out || !slices.Equal(h.commands, tc.commands) || h.Keys() != tc.keys {
+			t.Errorf("%s: out %q, commands %v, %d writes; want %q, %v, %d", tc.name, got, h.commands, h.Keys(), tc.out, tc.commands, tc.keys)
+		}
+	}
+}
+
+// With no command to hand on, the hotkey is a key like any other.
+func TestNoHotkey(t *testing.T) {
+	var out bytes.Buffer
+	f := New(func(x, y int) {}, nil)
+	f.To(&out)
+	f.Write([]byte("\x1d"))
+	f.Write([]byte("s"))
+	if out.String() != "\x1ds" {
+		t.Errorf("passed on %q", out.String())
 	}
 }
 
@@ -280,12 +335,15 @@ func (g *gate) String() string {
 	return g.buf.String()
 }
 
-// FuzzFilter: with nothing awaited, keys pass byte for byte in any chunking. With ours awaited
-// and one answer placed among keys that hold no other, the output is the keys less that answer,
-// handed on once; or, when a flush passed part of it on as typed, the keys whole and no answer.
+// FuzzFilter: with nothing awaited and no read that is the hotkey alone, keys pass byte for byte
+// in any chunking. With ours awaited and one answer placed among keys that hold no other and no
+// hotkey, the output is the keys less that answer, handed on once; or, when a flush passed part of
+// it on as typed, the keys whole and no answer.
 func FuzzFilter(f *testing.F) {
 	f.Add([]byte("ab\x1bcd"), []byte{1, 0x82, 3}, true)
 	f.Add([]byte("\x1b[1;1R"), []byte{2, 2}, false)
+	f.Add([]byte("as"), []byte{0}, false)
+	f.Add([]byte("a\x1dsp\x1b[93;5u"), []byte{1, 2}, false)
 	f.Fuzz(func(t *testing.T, keys, cuts []byte, awaited bool) {
 		h := newHarness()
 		in := keys
@@ -294,6 +352,7 @@ func FuzzFilter(f *testing.F) {
 		if awaited {
 			h.Asked(true)
 			plain := bytes.ReplaceAll(keys, []byte{0x1b}, []byte{'e'})
+			plain = bytes.ReplaceAll(plain, []byte{0x1d}, []byte{'e'})
 			at := 0
 			if len(cuts) > 0 {
 				at = int(cuts[0]) % (len(plain) + 1)
@@ -301,14 +360,20 @@ func FuzzFilter(f *testing.F) {
 			in = slices.Concat(plain[:at], answer, plain[at:])
 			less = plain
 		}
-		rest := in
-		for i := 0; len(rest) > 0; i++ {
+		var chunks [][]byte
+		for rest, i := in, 0; len(rest) > 0; i++ {
 			n := len(rest)
 			if i < len(cuts) {
 				n = 1 + int(cuts[i]&0x7f)%len(rest)
 			}
-			h.Write(rest[:n])
+			if isLeader(rest[:n]) {
+				t.Skip("a read that is the hotkey alone")
+			}
+			chunks = append(chunks, rest[:n])
 			rest = rest[n:]
+		}
+		for i, c := range chunks {
+			h.Write(c)
 			if i < len(cuts) && cuts[i]&0x80 != 0 {
 				h.clk.fire()
 			}
