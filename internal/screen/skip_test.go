@@ -118,6 +118,8 @@ func TestSkipMargins(t *testing.T) {
 		{"region past the bottom", "\x1b[1;999r", true},
 		{"region ignored", "\x1b[5;2r", true},
 		{"side margins", "\x1b[?69h\x1b[2;10s", false},
+		{"side margins, region reset", "\x1b[?69h\x1b[2;10s\x1b[;r", false},
+		{"region reset, then side margins", "\x1b[2;10r\x1b[r\x1b[?69h\x1b[2;10s", false},
 		{"after RIS", "\x1b[2;10r\x1bc", true},
 		{"region on the other screen", "\x1b[?1049h\x1b[2;10r\x1b[?1049l", true},
 		{"region on this alternate screen", "\x1b[?1049h\x1b[2;10r", false},
