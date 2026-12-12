@@ -42,6 +42,9 @@ type Screen struct {
 	p          *ansi.Parser // follows cvt's parser, to know where its sequences end
 	margins    [2]uint8     // per screen: a scroll region (regionSet) or side margins (sidesSet) may be set
 	re         *relearner
+	head       [2]byte // an OSC's first payload bytes, held until they show whether it is a link
+	headN      int
+	link       bool // the OSC being read is a link, whose payload cvt gets
 	scratch    []byte
 	fed        int // bytes written to cvt, for tests
 }
