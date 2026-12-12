@@ -177,8 +177,8 @@ func (f *Filter) flush(id int) {
 var leaders = [...][]byte{{0x1d}, []byte("\x1b[93;5u"), []byte("\x1b[27;5;93~")}
 
 // hotkey returns what of out, the keys one read passes on, goes to the child. A read that is the
-// hotkey alone is held; the next read with keys then decides: s is a command and neither goes
-// on, the hotkey again sends one, and anything else goes on after the held hotkey.
+// hotkey alone is held; the next read with keys then decides: s or p is a command and neither
+// goes on, the hotkey again sends one, and anything else goes on after the held hotkey.
 func (f *Filter) hotkey(out []byte) []byte {
 	if f.command == nil || len(out) == 0 {
 		return out
@@ -198,6 +198,9 @@ func (f *Filter) hotkey(out []byte) []byte {
 		return lead
 	case len(out) == 1 && out[0] == 's':
 		f.command(control.ToggleHide)
+		return nil
+	case len(out) == 1 && out[0] == 'p':
+		f.command(control.Pet)
 		return nil
 	}
 	return append(lead, out...)

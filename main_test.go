@@ -375,7 +375,7 @@ func TestLoopSleepsUntilNudged(t *testing.T) {
 			default:
 			}
 			return rest
-		}, func() {}, nudge, nil)
+		}, func() {}, func() {}, nudge, nil)
 		<-steps // the first step comes at once
 		return steps, nudge
 	}
@@ -470,7 +470,7 @@ func TestGuarded(t *testing.T) {
 	go func() {
 		defer close(done)
 		guard(func() {
-			loop(func(time.Duration) time.Duration { panic("a fault") }, func() {}, make(chan struct{}), make(chan control.Command))
+			loop(func(time.Duration) time.Duration { panic("a fault") }, func() {}, func() {}, make(chan struct{}), make(chan control.Command))
 		}, func(v any, _ []byte) { faults <- v })
 	}()
 	select {
@@ -551,12 +551,12 @@ func TestCommandNeverWaits(t *testing.T) {
 
 func TestToggleHides(t *testing.T) {
 	steps, hides := make(chan time.Duration, 100), make(chan time.Time, 100)
-	nudge, cmds := make(chan struct{}, 1), make(chan control.Command)
+	nudge, cmds, strokes := make(chan struct{}, 1), make(chan control.Command), make(chan struct{}, 10)
 	// A moving cat, stepped every tick while shown.
 	go loop(func(dt time.Duration) time.Duration {
 		steps <- dt
 		return 0
-	}, func() { hides <- time.Now() }, nudge, cmds)
+	}, func() { hides <- time.Now() }, func() { strokes <- struct{}{} }, nudge, cmds)
 	look := func(what string) time.Time {
 		t.Helper()
 		select {
@@ -602,6 +602,11 @@ func TestToggleHides(t *testing.T) {
 	}
 	look("the waiting nudge")
 	none("after the output")
+	cmds <- control.Pet
+	none("petted while hidden")
+	if len(strokes) > 0 {
+		t.Fatal("hidden pets were petted")
+	}
 
 	hidden := time.Since(hiddenAt)
 	cmds <- control.ToggleHide
@@ -618,6 +623,55 @@ func TestToggleHides(t *testing.T) {
 		t.Fatal("looked as hidden once shown again")
 	default:
 	}
+	cmds <- control.Pet
+	select {
+	case <-strokes:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shown pets were not petted")
+	}
+}
+
+// Petted, a resting cat shows a heart over its head for a moment, and the terminal is left as the
+// child left it.
+func TestPetShowsAHeart(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "")
+	const cols, rows = 40, 12
+	shadow := screen.New(cols, rows)
+	defer shadow.Close()
+	var term lockedBuffer
+	ov := overlay.New(&term, shadow)
+	w, err := newPets(ov, shadow, skin.Cat, noKeys, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := "$ "
+	ov.Write([]byte(child))
+	thinkUntil(t, w, "resting", func(c critter) bool { return !c.body.Air && c.mind.Rest() > 0 })
+	w.stroke()
+	// The loop steps a petted cat with all the time it rested since its last step.
+	w.step(5 * time.Second)
+	c := w.all[0]
+	// Over the middle of the head, which faces the way the cat does, a row above its ears.
+	x := c.body.X + 7
+	if c.mind.Left {
+		x = c.body.X + 2
+	}
+	want := overlay.Cell{X: x, Y: (c.body.Y-c.body.H)/2 - 1, Glyph: '♥', FG: heartColour, NoBG: true}
+	if !slices.Contains(w.cells, want) {
+		t.Fatalf("petted, no heart %+v among %+v", want, w.cells)
+	}
+	term.settled(t)
+	if !bytes.Contains(term.bytes(), []byte("♥")) {
+		t.Fatal("the heart was never drawn")
+	}
+	w.step(1500 * time.Millisecond)
+	if slices.ContainsFunc(w.cells, func(c overlay.Cell) bool { return c.Glyph == '♥' }) {
+		t.Fatal("still a heart after the purr")
+	}
+	if err := ov.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sameAsChild(t, cols, rows, child, term.bytes())
 }
 
 // terrain is a screen drawn in -debug-grid's alphabet: . blank, # text, ? unsure, @ the cursor on

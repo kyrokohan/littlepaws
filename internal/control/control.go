@@ -8,4 +8,6 @@ type Command uint8
 const (
 	// ToggleHide hides the pets, or shows them again where they were.
 	ToggleHide Command = iota + 1
+	// Pet pets the cats.
+	Pet
 )

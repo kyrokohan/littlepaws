@@ -82,6 +82,7 @@ Each pet has a mind, stepped with the time gone by and what it senses: the terra
 - `littlepaws shoo`, run inside littlepaws, hides the pets; run again, it shows them where they were. Hidden, they do not age. It signals the littlepaws named in its environment, after checking that the process is one.
 - `Ctrl-]` is the hotkey, in every program. Pressed alone, it waits for the next key:
   - `s` hides the pets, or shows them again where they were, as `littlepaws shoo` does;
+  - `p` pets the cat, which shows a heart over its head for a moment;
   - `Ctrl-]` again sends one `Ctrl-]` to the program;
   - any other key goes to the program after the `Ctrl-]`, both unchanged.
 - The hotkey is known in three encodings: the plain byte, and the two a terminal sends when a program asks for fuller key reports (`CSI 93 ; 5 u` and `CSI 27 ; 5 ; 93 ~`).
@@ -137,6 +138,7 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 - A cell with one pixel of the pet is a half block on the terminal's own background, so that cell loses its character while the pet is there. A cell with no pixel is not drawn, and its text shows.
 - A walking pet shows the walk frame of its column, so its legs follow distance, and it faces the way it moves.
 - The cat comes in two sizes, 3 rows tall (the default) and 4, picked with `-size`.
+- The heart over a petted cat is one character, `♥`, in the pink of its nose, on the terminal's own background.
 - Terminal.app is not supported. littlepaws runs there, and glonk draws the pets in whole cells, but nothing is checked or fixed for it.
 - `littlepaws -poses` prints every frame.
 
@@ -160,10 +162,10 @@ Time is passed in, never read, so the whole pipeline replays from recorded sessi
 | | Keys you type | What programs print |
 |---|---|---|
 | Read as content | Never | The cells under a pet or the badge are copied, so they can be put back. Changed rows may be matched against triggers built into the binary, and the shell's command marks read (start, finish, exit status) |
-| Recognised by shape | While a cursor position answer is awaited, input is searched for that answer's shape: littlepaws' own is taken out, a program's own is passed on. A read that holds the hotkey and nothing else is kept, and the next read is checked for being `s` or the hotkey again. Nothing else is looked at | Blank, text or unsure, per cell |
-| Reaches pet code as | How many times keys were passed on since the pet last looked, and the hotkey's command, hide. Never which keys | Which cells are blank, text or unsure and where the cursor is, trigger numbers and exit statuses, never text |
+| Recognised by shape | While a cursor position answer is awaited, input is searched for that answer's shape: littlepaws' own is taken out, a program's own is passed on. A read that holds the hotkey and nothing else is kept, and the next read is checked for being `s`, `p` or the hotkey again. Nothing else is looked at | Blank, text or unsure, per cell |
+| Reaches pet code as | How many times keys were passed on since the pet last looked, and the hotkey's two commands, hide and pet. Never which keys | Which cells are blank, text or unsure and where the cursor is, trigger numbers and exit statuses, never text |
 | Held in memory | At most an unfinished cursor answer, for milliseconds, and the hotkey's own bytes until the next key | The visible screen, as the terminal holds it, and no scrollback of the main screen. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet or the badge covers, until it is put back. These buffers are reused, not wiped. The emulator library also keeps the window title and working directory last reported, the payload of the last string sequence (a clipboard write, for example, up to 4 MB), up to 4,096 distinct non-ASCII characters it has seen, and up to 10,000 lines scrolled off the alternate screen (#23). |
-| Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests, the hotkey, and an `s` after it | To your terminal, unchanged. The shadow's text for a cell a pet or the badge covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. When it leaves it writes a fixed reset of the style, the cursor and the screen, which holds no text. |
+| Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests, the hotkey, and an `s` or `p` after it | To your terminal, unchanged. The shadow's text for a cell a pet or the badge covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. When it leaves it writes a fixed reset of the style, the cursor and the screen, which holds no text. |
 | Stored, logged or sent | Never | Never. littlepaws has no network code. |
 
 Tests hold this line:

@@ -120,6 +120,7 @@ func TestHotkey(t *testing.T) {
 		{"the byte, then s", false, []string{ctrl, "s"}, false, "", hide, 0},
 		{"CSI u, then s", false, []string{csiu, "s"}, false, "", hide, 0},
 		{"modifyOtherKeys, then s", false, []string{other, "s"}, false, "", hide, 0},
+		{"then p", false, []string{ctrl, "p"}, false, "", []control.Command{control.Pet}, 0},
 		{"twice sends the first", false, []string{csiu, ctrl}, false, csiu, nil, 1},
 		{"an unknown key goes on after it", false, []string{ctrl, "x"}, false, ctrl + "x", nil, 1},
 		{"s with more after it is no command", false, []string{ctrl, "sx"}, false, ctrl + "sx", nil, 1},

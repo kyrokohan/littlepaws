@@ -100,7 +100,7 @@ func run() int {
 	}
 	nudge := make(chan struct{}, 1)
 	ov.Nudge(nudge)
-	go guard(func() { loop(pets.step, pets.hide, nudge, cmds) }, ov.Fail)
+	go guard(func() { loop(pets.step, pets.hide, pets.stroke, nudge, cmds) }, ov.Fail)
 	// Closed before the terminal's settings are restored, and again for a return before raw mode.
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To, func() { ov.Close() })
 	// Printed with the terminal restored; the status stays the shell's.
@@ -144,6 +144,7 @@ type pets struct {
 	kinds  []screen.Kind
 	taken  []pet.Box
 	cells  []overlay.Cell
+	petted bool // stroked since the last step
 }
 
 // critter is one pet: its body and its mind.
@@ -172,8 +173,9 @@ func newPets(ov *overlay.Overlay, shadow *screen.Screen, s *skin.Skin, keys func
 // long as step returned, unless nudged first by output, which wakes it a tick after the last
 // look. step gets the time the pets have lived since its last call. ToggleHide on cmds hides
 // them: hide is called in place of step, at once and then on output, and the pets do not age
-// until the next ToggleHide, which steps them at once.
-func loop(step func(dt time.Duration) time.Duration, hide func(), nudge <-chan struct{}, cmds <-chan control.Command) {
+// until the next ToggleHide, which steps them at once. Pet on cmds calls stroke and steps them at
+// once; hidden pets are not petted.
+func loop(step func(dt time.Duration) time.Duration, hide, stroke func(), nudge <-chan struct{}, cmds <-chan control.Command) {
 	last := time.Now() // the last look, step or hide
 	stepped := last    // the pets' clock: the last step, moved on by the time hidden since
 	due := last
@@ -193,7 +195,8 @@ func loop(step func(dt time.Duration) time.Duration, hide func(), nudge <-chan s
 			timer.Reset(time.Until(due))
 			continue
 		case c := <-cmds:
-			if c == control.ToggleHide {
+			switch {
+			case c == control.ToggleHide:
 				now := time.Now()
 				if hidden = !hidden; hidden {
 					hiddenAt = now
@@ -201,6 +204,10 @@ func loop(step func(dt time.Duration) time.Duration, hide func(), nudge <-chan s
 					stepped = stepped.Add(now.Sub(hiddenAt))
 				}
 				due = now
+				timer.Reset(0)
+			case c == control.Pet && !hidden:
+				stroke()
+				due = time.Now()
 				timer.Reset(0)
 			}
 			continue
@@ -237,11 +244,35 @@ func (w *pets) step(dt time.Duration) time.Duration {
 			}
 		}
 		c.mind, c.body = pet.Think(c.mind, c.body, w.t, w.taken, s, dt)
+		if w.petted {
+			// After the step, so the purr starts now and not when the pets last looked.
+			c.mind = c.mind.Petted()
+		}
 		w.cells = petCells(w.cells, w.fb, w.skin.Frame(c.mind.Pose, c.mind.Frame, c.mind.Left), c.body)
+		if c.mind.Purring() {
+			w.cells = append(w.cells, heart(c.body, c.mind.Left))
+		}
 		rest = min(rest, c.mind.Rest())
 	}
+	w.petted = false
 	w.ov.Show(w.cells)
 	return rest
+}
+
+// stroke pets every pet at the next step.
+func (w *pets) stroke() { w.petted = true }
+
+// heartColour is the cat's nose pink.
+const heartColour = 211
+
+// heart is the cell a purring p shows above its head, facing left or right. The cats' heads start
+// in their fifth column from the tail, so the heart sits over the middle of that.
+func heart(p pet.Pet, left bool) overlay.Cell {
+	x := p.X + (p.W+4)/2
+	if left {
+		x = p.X + p.W - 1 - (p.W+4)/2
+	}
+	return overlay.Cell{X: x, Y: (p.Y-p.H)>>1 - 1, Glyph: '♥', FG: heartColour, NoBG: true}
 }
 
 // The badge's colours: the cat's coat while the pets show, mid grey while they are hidden.
