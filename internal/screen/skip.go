@@ -43,7 +43,7 @@ func (s *Screen) syncLocked() {
 					// The margins are those cvt has when it reaches i.
 					s.feed(b[from:i])
 					from = i
-					if !s.margins[s.active()] {
+					if s.margins[s.active()] == 0 {
 						s.scratch = kept(s.scratch[:0], b[i:i+c])
 						s.feed(s.scratch)
 						from = i + c
@@ -94,24 +94,35 @@ func (s *Screen) region(params ansi.Params) bool {
 		bottom = h
 	}
 	if top < bottom {
-		s.margins[s.active()] = top > 1 || bottom < h
+		// Side margins stay as they were.
+		if top > 1 || bottom < h {
+			s.margins[s.active()] |= regionSet
+		} else {
+			s.margins[s.active()] &^= regionSet
+		}
 	}
 	return false
 }
+
+// The margins a screen may have set, as bits.
+const (
+	regionSet uint8 = 1 << iota // a scroll region
+	sidesSet                    // left and right margins
+)
 
 // sideMargins notes a CSI s with parameters, which sets left and right margins when DECLRMM
 // is on. shortcut: it counts as set until a reset or resize, whatever the mode; follow
 // DECLRMM if programs that send it are common enough for floods to matter there.
 func (s *Screen) sideMargins(params ansi.Params) bool {
 	if len(params) > 0 {
-		s.margins[s.active()] = true
+		s.margins[s.active()] |= sidesSet
 	}
 	return false
 }
 
 // reset follows RIS, which gives both screens whole margins again.
 func (s *Screen) reset() bool {
-	s.margins = [2]bool{}
+	s.margins = [2]uint8{}
 	return false
 }
 

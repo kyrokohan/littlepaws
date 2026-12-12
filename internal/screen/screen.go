@@ -38,7 +38,7 @@ type Screen struct {
 	pending    []byte       // output not yet played onto cvt
 	maxPending int          // how much may wait before Write catches up
 	p          *ansi.Parser // follows cvt's parser, to know where its sequences end
-	margins    [2]bool      // per screen: a scroll region or side margins may be set
+	margins    [2]uint8     // per screen: a scroll region (regionSet) or side margins (sidesSet) may be set
 	re         *relearner
 	scratch    []byte
 	fed        int // bytes written to cvt, for tests
@@ -131,7 +131,7 @@ func (s *Screen) Resize(cols, rows int) {
 	s.syncLocked()
 	s.emu.Resize(cols, rows)
 	// cvt gives both screens whole margins on a resize.
-	s.margins = [2]bool{}
+	s.margins = [2]uint8{}
 	s.re.resize()
 }
 
@@ -314,7 +314,7 @@ func (s *Screen) CursorLineToTop() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncLocked()
-	if s.emu.IsAltScreen() || s.margins[0] || s.p.State() != parser.GroundState {
+	if s.emu.IsAltScreen() || s.margins[0] != 0 || s.p.State() != parser.GroundState {
 		return false
 	}
 	n := s.emu.CursorPosition().Y
