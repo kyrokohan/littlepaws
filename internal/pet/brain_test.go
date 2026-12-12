@@ -193,7 +193,7 @@ func TestGroundGoes(t *testing.T) {
 		mi, p := NewMind(1), start
 		tc.set(&mi, &p)
 		_, p, poses := untilRest(t, mi, p, gone)
-		if want := []skin.Pose{skin.Fall, skin.Land, skin.Idle}; !slices.Equal(poses, want) {
+		if want := []skin.Pose{skin.Startled, skin.Fall, skin.Land, skin.Idle}; !slices.Equal(poses, want) {
 			t.Errorf("%s: poses %v, want %v", tc.name, poses, want)
 		}
 		if p.Y != 16 {
@@ -203,6 +203,54 @@ func TestGroundGoes(t *testing.T) {
 }
 
 // Stepped after a long pause, its timers run out but it falls only as far as two ticks take it.
+// Its ground gone, a pet shows the startled pose in place for startleTime, even when first
+// stepped after a long sleep, then falls, lands and rests on the floor. Ground that comes back
+// during the startle leaves it where it is.
+func TestStartlesWhenGroundGoes(t *testing.T) {
+	ground, start := parse(t, m(
+		"................",
+		"..cccccccccc....",
+		"..cccccccccc....",
+		"..cccccccccc....",
+		"..##########....",
+		"................",
+		"................",
+		"................",
+	))
+	gone, _ := parse(t, blankMap(16, 8))
+	mi, p := NewMind(1), start
+	mi.act, mi.left = resting, time.Minute
+	// The loop's step after a quiet rest carries all of it.
+	mi, p = Think(mi, p, gone, nil, Senses{}, 5*time.Second)
+	if mi.Pose != skin.Startled || p != start {
+		t.Fatalf("first step: %v at %+v, want startled at %+v", mi.Pose, p, start)
+	}
+	held := tick
+	for ; mi.Pose == skin.Startled; held += tick {
+		if p.Y != start.Y || p.Air {
+			t.Fatalf("moved while startled: %+v", p)
+		}
+		mi, p = Think(mi, p, gone, nil, Senses{}, tick)
+	}
+	if held < startleTime || held > startleTime+tick {
+		t.Errorf("startled for %v, want %v", held, startleTime)
+	}
+	_, p, poses := untilRest(t, mi, p, gone)
+	if want := []skin.Pose{skin.Fall, skin.Land, skin.Idle}; !slices.Equal(poses, want) || p.Y != 16 {
+		t.Errorf("then %v to half row %d, want %v to the floor, 16", poses, p.Y, want)
+	}
+
+	mi, p = NewMind(1), start
+	mi.act, mi.left = resting, time.Minute
+	mi, p = Think(mi, p, gone, nil, Senses{}, tick)
+	for range int(startleTime/tick) + 1 {
+		mi, p = Think(mi, p, ground, nil, Senses{}, tick)
+	}
+	if p.Air || p.Y != start.Y || mi.Pose == skin.Startled {
+		t.Errorf("its ground back: %v, air %t at half row %d; want settled at %d", mi.Pose, p.Air, p.Y, start.Y)
+	}
+}
+
 func TestLongPause(t *testing.T) {
 	_, p := parse(t, m(
 		"................",
@@ -216,10 +264,11 @@ func TestLongPause(t *testing.T) {
 	))
 	gone, _ := parse(t, blankMap(16, 8))
 	mi := NewMind(1)
-	mi.act, mi.left = resting, 5*time.Second
+	p.Air = true
 	if _, q := Think(mi, p, gone, nil, Senses{}, 30*time.Second); !q.Air || q.Y-p.Y > 4 {
-		t.Errorf("after 30 s with its ground gone: air %t, fell %d half rows", q.Air, q.Y-p.Y)
+		t.Errorf("after 30 s in the air: air %t, fell %d half rows", q.Air, q.Y-p.Y)
 	}
+	mi.act, mi.left = resting, 5*time.Second
 	tr, _ := parse(t, blankMap(40, 6))
 	p = Pet{X: 15, Y: 12, W: 10, H: 6, FootL: 3, FootR: 7}
 	if mi, _ := Think(mi, p, tr, nil, Senses{}, 30*time.Second); mi.Rest() != 0 {
@@ -490,7 +539,7 @@ func TestLoafEnds(t *testing.T) {
 		"................",
 		"................",
 	))
-	if mi, _ := Think(loafing(shelf, ledge), ledge, gone, nil, Senses{}, tick); mi.Pose != skin.Fall {
-		t.Errorf("a loafing pet whose ground went shows %v, want Fall", mi.Pose)
+	if mi, _ := Think(loafing(shelf, ledge), ledge, gone, nil, Senses{}, tick); mi.Pose != skin.Startled {
+		t.Errorf("a loafing pet whose ground went shows %v, want Startled", mi.Pose)
 	}
 }

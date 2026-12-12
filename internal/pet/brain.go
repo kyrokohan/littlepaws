@@ -12,21 +12,22 @@ const Tick = time.Second / 12
 
 // The brain's timings, first guesses to be tuned by eye.
 const (
-	walkSpeed  = 6.0 // columns a second
-	restMin    = 4 * time.Second
-	restMax    = 10 * time.Second
-	strollMin  = 3 // columns
-	strollMax  = 12
-	crouchTime = 2 * Tick
-	landTime   = 3 * Tick
-	typingGap  = 6 // columns: typing closer than this to a pet sends it away
-	calmTime   = 2 * time.Second
-	sitAfter   = 3 * time.Second  // into a rest, it sits
-	loafAfter  = 12 * time.Second // and then loafs
-	napOdds    = 4                // one rest in napOdds is a nap
-	napMin     = 30 * time.Second
-	napMax     = 90 * time.Second
-	purrTime   = 1500 * time.Millisecond // a pet purrs this long when petted
+	walkSpeed   = 6.0 // columns a second
+	restMin     = 4 * time.Second
+	restMax     = 10 * time.Second
+	strollMin   = 3 // columns
+	strollMax   = 12
+	crouchTime  = 2 * Tick
+	landTime    = 3 * Tick
+	typingGap   = 6 // columns: typing closer than this to a pet sends it away
+	calmTime    = 2 * time.Second
+	sitAfter    = 3 * time.Second  // into a rest, it sits
+	loafAfter   = 12 * time.Second // and then loafs
+	napOdds     = 4                // one rest in napOdds is a nap
+	napMin      = 30 * time.Second
+	napMax      = 90 * time.Second
+	purrTime    = 1500 * time.Millisecond // a pet purrs this long when petted
+	startleTime = 5 * Tick                // a pet whose ground goes hangs startled this long
 )
 
 // act is what a mind is doing.
@@ -38,6 +39,7 @@ const (
 	resting
 	crouching // before a jump
 	strolling
+	startled // its ground went: it hangs in place, then falls
 )
 
 // Senses is what a pet senses besides the terrain: how many times keys went to the shell since
@@ -71,6 +73,18 @@ func NewMind(seed uint64) Mind { return Mind{rng: *rand.NewPCG(seed, 0)} }
 func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (Mind, Pet) {
 	m.calm = max(m.calm-dt, 0)
 	m.purr = max(m.purr-dt, 0)
+	if m.act == startled {
+		if m.left -= dt; m.left > 0 {
+			return m.show(p), p
+		}
+		// Physics has it now: it falls, or settles if its ground came back.
+		m.act = inAir
+	} else if !p.Air && m.act != inAir && !t.stays(p, p.X, p.Y) {
+		// Before physics, and with none of this step's time spent, so a step after a long sleep
+		// still shows the startle.
+		m.act, m.left = startled, startleTime
+		return m.show(p), p
+	}
 	switch m.act {
 	case landing:
 		if m.left -= dt; m.left <= 0 {
@@ -210,6 +224,8 @@ func (m Mind) show(p Pet) Mind {
 		}
 	case landing, crouching:
 		m.Pose = skin.Land
+	case startled:
+		m.Pose = skin.Startled
 	case strolling:
 		m.Pose, m.Frame = skin.Walk, p.X
 	case resting:
