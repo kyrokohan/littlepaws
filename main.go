@@ -35,7 +35,22 @@ const envPID = "LITTLEPAWS_PID"
 // sizes are the cats -size picks from, by how many rows tall they are.
 var sizes = map[int]*skin.Skin{3: skin.Cat, 4: skin.Cat4}
 
+// version is the release this program is: the release workflow sets it. Built any other way it
+// is empty, and -version prints what the build recorded.
+var version string
+
 func main() { os.Exit(run()) }
+
+// programVersion is the release's version, else the module's as go install recorded it, else dev.
+func programVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
 
 // run starts the user's shell through the relay and returns the exit status to leave with.
 func run() int {
@@ -43,7 +58,12 @@ func run() int {
 	bare := flag.Bool("bare", false, "relay only, with no shadow screen and no pets: the baseline for timing")
 	poses := flag.Bool("poses", false, "print every frame of every pet, and leave")
 	size := flag.Int("size", 3, "how many rows tall the cat is: 3 or 4")
+	showVersion := flag.Bool("version", false, "print the version, and leave")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(programVersion())
+		return 0
+	}
 	if *poses {
 		return exit(0, writePoses(os.Stdout))
 	}
