@@ -6,10 +6,12 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"reflect"
 	"strconv"
 	"sync"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -44,11 +46,25 @@ type Screen struct {
 	fed        int // bytes written to cvt, for tests
 }
 
+// noAltScrollback gives the alternate screen no scrollback, and reports whether it could. cvt
+// keeps up to 10,000 lines scrolled off it and exports no way to reach them.
+// shortcut: reaches into cvt's unexported screens; delete when cvt gives the alternate screen none
+// (#23).
+func noAltScrollback(emu *cvt.Emulator) bool {
+	scrs := reflect.ValueOf(emu).Elem().FieldByName("scrs")
+	if scrs.Kind() != reflect.Array || scrs.Len() != 2 || scrs.Type().Elem() != reflect.TypeFor[cvt.Screen]() {
+		return false
+	}
+	(*cvt.Screen)(unsafe.Pointer(scrs.Index(1).UnsafeAddr())).SetScrollback(nil)
+	return true
+}
+
 // New returns a blank shadow screen of the given size.
 func New(cols, rows int) *Screen {
 	emu := cvt.NewEmulator(cols, rows)
 	// cvt has no size for none; catching up clears it, so nothing that scrolls off is kept.
 	emu.SetScrollbackSize(1)
+	noAltScrollback(emu)
 	// The emulator answers queries such as device attributes into a pipe, and blocks until they
 	// are read. The real terminal answers the child, so these are thrown away.
 	go io.Copy(io.Discard, emu)

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"charm.land/cvt"
 )
@@ -76,6 +78,25 @@ func TestNoScrollback(t *testing.T) {
 	s.Sync()
 	if n := s.emu.ScrollbackLen(); n != 0 {
 		t.Fatalf("%d lines kept in scrollback", n)
+	}
+}
+
+// The alternate screen keeps nothing that scrolls off it or that a full clear wipes, entered
+// either way.
+func TestAltScreenKeepsNoScrollback(t *testing.T) {
+	if !noAltScrollback(cvt.NewEmulator(10, 2)) {
+		t.Fatal("cvt's screens were not found: has cvt changed? (#23)")
+	}
+	for _, enter := range []string{"\x1b[?1049h", "\x1b[?1047h"} {
+		s := New(10, 4)
+		lines := strings.Repeat("a line\r\n", 50)
+		s.Write([]byte(enter + lines + "\x1b[2J"))
+		s.Sync()
+		alt := reflect.ValueOf(s.emu).Elem().FieldByName("scrs").Index(1)
+		if sb := (*cvt.Screen)(unsafe.Pointer(alt.UnsafeAddr())).Scrollback(); sb != nil && sb.Len() > 0 {
+			t.Errorf("%q: the alternate screen kept %d lines", enter, sb.Len())
+		}
+		s.Close()
 	}
 }
 
