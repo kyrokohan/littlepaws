@@ -1,0 +1,78 @@
+name: release
+
+# A tag vX.Y.Z builds littlepaws for macOS and Linux, arm64 and amd64, and publishes the archives
+# as this repository's release, with their SHA-256 sums. Each archive holds the program, LICENSE
+# and NOTICES, and the same files give the same archive, byte for byte. Run by hand, it is a dry
+# run: it builds and checks the same archives, keeps them as the run's artifact for a week, and
+# publishes nothing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never download a different Go than the one go.mod asks for.
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dry-run' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build
+        run: |
+          set -eu
+          pack() {
+            tar --sort=name --mtime='1980-01-01 00:00:00Z' --owner=0 --group=0 --numeric-owner -C "$1" -cf - . | gzip -n -9 > "$2"
+          }
+          mkdir dist
+          for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            os=${target%/*}; arch=${target#*/}; stage="$(mktemp -d)"
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$stage/littlepaws" .
+            cp LICENSE NOTICES "$stage/"
+            # mktemp makes a folder only its owner may enter, and tar would write that down.
+            chmod 755 "$stage"
+            pack "$stage" "dist/littlepaws_${os}_${arch}.tar.gz"
+          done
+          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
+      - name: each archive holds the program, LICENSE and NOTICES, and the sums match
+        run: |
+          set -eu
+          for a in dist/*.tar.gz; do
+            got="$(tar -tzf "$a" | LC_ALL=C sort | tr '\n' ' ')"
+            [ "$got" = "./ ./LICENSE ./NOTICES ./littlepaws " ] || { echo "$a holds $got" >&2; exit 1; }
+          done
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: the Linux build starts and says its version
+        run: |
+          set -eu
+          tar -xzf dist/littlepaws_linux_amd64.tar.gz -C "$RUNNER_TEMP"
+          got="$("$RUNNER_TEMP/littlepaws" -version)"
+          [ "$got" = "$VERSION" ] || { echo "the build says it is $got, not $VERSION" >&2; exit 1; }
+          "$RUNNER_TEMP/littlepaws" -poses > /dev/null
+      - name: keep the dry run's archives
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: littlepaws-dry-run
+          path: dist/
+          retention-days: 7
+      - name: publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "littlepaws $GITHUB_REF_NAME" --generate-notes

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,6 +46,30 @@ func imports(t *testing.T) map[string][]string {
 
 // littlepaws has no network code, as docs/DESIGN.md says: none of its own, and package net,
 // which holds every socket, is not even linked in. Dependencies may parse URLs (net/url).
+// NOTICES carries the licence of every module the program is built from, and every release
+// archive ships it. A module the build gains must be named there, with its licence.
+func TestNoticesNameEveryModule(t *testing.T) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		t.Fatal("the test was built with no record of its modules")
+	}
+	notices, err := os.ReadFile("NOTICES")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := strings.Split(string(notices), "\n")
+	var built []string
+	for _, dep := range info.Deps {
+		built = append(built, dep.Path)
+		if !slices.Contains(names, dep.Path) {
+			t.Errorf("NOTICES does not name %s, which littlepaws is built from: add it, with its licence", dep.Path)
+		}
+	}
+	if !slices.Contains(built, "charm.land/cvt") {
+		t.Errorf("wanted charm.land/cvt among the modules the test was built from, got %v", built)
+	}
+}
+
 func TestNothingImportsNet(t *testing.T) {
 	for file, paths := range imports(t) {
 		for _, p := range paths {

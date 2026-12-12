@@ -27,6 +27,19 @@ import (
 )
 
 // look gives pets what -debug-grid shows, cell for cell, with the cursor, and reuses its memory.
+// A release says the version it was built as; any other build says something.
+func TestProgramVersion(t *testing.T) {
+	defer func(v string) { version = v }(version)
+	version = "v1.2.3"
+	if got := programVersion(); got != "v1.2.3" {
+		t.Errorf("a release built as v1.2.3 says %q", got)
+	}
+	version = ""
+	if got := programVersion(); got == "" {
+		t.Error("a build with no version says nothing")
+	}
+}
+
 func TestLookMatchesTheMask(t *testing.T) {
 	s := screen.New(12, 4)
 	defer s.Close()
