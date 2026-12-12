@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -94,6 +95,71 @@ func flood(n int) []byte {
 		fmt.Fprintf(&b, "line %d\r\n", i)
 	}
 	return []byte(b.String())
+}
+
+// No string sequence but a link reaches cvt, wherever a read splits it, and the text after it
+// lands where plain cvt puts it.
+func TestStringsDoNotReachTheEmulator(t *testing.T) {
+	payload := strings.Repeat("x;", 500)
+	for _, seq := range []string{
+		"\x1b]0;" + payload + "\x07",               // title
+		"\x1b]7;file://host/" + payload + "\x1b\\", // working directory
+		"\x1b]52;c;" + payload + "\x07",            // clipboard write
+		"\x1b]80;" + payload + "\x07",              // not a link, though it starts with 8
+		"\x1bPq" + payload + "\x1b\\",              // DCS, a sixel image
+		"\x1b_G" + payload + "\x1b\\",              // APC, a kitty image
+		"\x1b^" + payload + "\x1b\\",               // PM
+		"\x1bX" + payload + "\x1b\\",               // SOS
+	} {
+		s := New(20, 4)
+		// A link before it, whose payload cvt gets, ends with the link.
+		s.Write([]byte("\x1b]8;;http://x\x07"))
+		s.Sync()
+		for k := 0; k <= len(seq); k++ {
+			fed := s.fed
+			s.Write([]byte(seq[:k]))
+			s.Sync()
+			s.Write([]byte(seq[k:] + "\rab"))
+			s.Sync()
+			if n := s.fed - fed - len("\rab"); n >= 16 {
+				t.Fatalf("%.8q split at %d: %d bytes reached cvt", seq, k, n)
+			}
+			if x, y := s.emu.CursorPosition().X, s.emu.CursorPosition().Y; x != 2 || s.emu.CellAt(0, y).Content != "a" || s.emu.CellAt(1, y).Content != "b" {
+				t.Fatalf("%.8q split at %d: the text after it is not at the start of the row", seq, k)
+			}
+		}
+		emu := reflect.ValueOf(s.emu).Elem()
+		for _, f := range []string{"title", "iconName", "cwd"} {
+			if v := emu.FieldByName(f).String(); v != "" {
+				t.Errorf("%.8q: cvt kept %s %.12q", seq, f, v)
+			}
+		}
+		s.Close()
+	}
+}
+
+// A link split anywhere reaches cvt whole, so it can be put back.
+func TestLinksReachTheEmulator(t *testing.T) {
+	seq := "\x1b]8;id=1;https://example.com/x\x07hi\x1b]8;;\x1b\\!"
+	ref := cvt.NewEmulator(20, 2)
+	defer ref.Close()
+	ref.Write([]byte(seq))
+	if ref.CellAt(0, 0).Link.URL == "" {
+		t.Fatal("plain cvt kept no link")
+	}
+	for k := 0; k <= len(seq); k++ {
+		s := New(20, 2)
+		s.Write([]byte(seq[:k]))
+		s.Sync()
+		s.Write([]byte(seq[k:]))
+		s.Sync()
+		for x := range 3 {
+			if got, want := s.emu.CellAt(x, 0).Link, ref.CellAt(x, 0).Link; got != want {
+				t.Fatalf("split at %d: cell %d links %v, want %v", k, x, got, want)
+			}
+		}
+		s.Close()
+	}
 }
 
 func TestSkipMargins(t *testing.T) {

@@ -60,12 +60,37 @@ func (s *Screen) syncLocked() {
 				}
 			}
 		}
+		before := s.p.State()
 		s.p.Advance(b[i])
+		if after := s.p.State(); after != before {
+			if isString(after) {
+				s.headN, s.link = 0, false
+			}
+		} else if isString(before) && !s.link {
+			// A byte that keeps cvt's parser in the same string state changes nothing but the
+			// payload, which is never read, so it is not fed: titles and clipboard writes are not
+			// kept. A link's payload is, to put links back.
+			s.feed(b[from:i])
+			from = i + 1
+			if before == parser.OscStringState && s.headN < len(s.head) && b[i] >= 0x20 {
+				s.head[s.headN] = b[i]
+				s.headN++
+				if s.head == [2]byte{'8', ';'} && s.headN == 2 {
+					s.link = true
+					s.feed(s.head[:])
+				}
+			}
+		}
 		i++
 	}
 	s.feed(b[from:])
 	s.pending = s.pending[:0]
 	s.emu.ClearScrollback()
+}
+
+// isString reports whether st is inside a string sequence's payload: OSC, DCS, SOS, PM or APC.
+func isString(st parser.State) bool {
+	return st == parser.DcsStringState || st >= parser.OscStringState && st <= parser.ApcStringState
 }
 
 // feed writes b to cvt.
