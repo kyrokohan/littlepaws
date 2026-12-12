@@ -88,8 +88,10 @@ func run() int {
 		go dumpOnSignal(shadow, *debugGrid)
 	}
 	ov := overlay.New(os.Stdout, shadow)
-	// The terminal's answers to the overlay's cursor requests come back with the keys.
-	keys := input.New(ov.CursorAt)
+	cmds, send := commands()
+	// The terminal's answers to the overlay's cursor requests come back with the keys, and so
+	// does the hotkey.
+	keys := input.New(ov.CursorAt, send)
 	ov.Ask(keys.Asked)
 	pets, err := newPets(ov, shadow, cat, keys.Keys, uint64(time.Now().UnixNano()))
 	if err != nil {
@@ -98,7 +100,7 @@ func run() int {
 	}
 	nudge := make(chan struct{}, 1)
 	ov.Nudge(nudge)
-	go guard(func() { loop(pets.step, pets.hide, nudge, commands()) }, ov.Fail)
+	go guard(func() { loop(pets.step, pets.hide, nudge, cmds) }, ov.Fail)
 	// Closed before the terminal's settings are restored, and again for a return before raw mode.
 	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To, func() { ov.Close() })
 	// Printed with the terminal restored; the status stays the shell's.
@@ -280,18 +282,30 @@ func (w *pets) hide() {
 	w.ov.Show(w.cells)
 }
 
-// commands is where the pets' loop hears from outside: each SIGUSR2, which littlepaws shoo
-// sends, arrives as ToggleHide.
-func commands() <-chan control.Command {
+// commands is where the pets' loop hears from outside, and send what the hotkey hands its
+// commands to. Each SIGUSR2, which littlepaws shoo sends, arrives as ToggleHide.
+func commands() (cmds <-chan control.Command, send func(control.Command)) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, unix.SIGUSR2)
-	cmds := make(chan control.Command)
+	c, send := queue()
 	go func() {
 		for range sig {
-			cmds <- control.ToggleHide
+			send(control.ToggleHide)
 		}
 	}()
-	return cmds
+	return c, send
+}
+
+// queue returns a channel of commands and a send to it that never waits: the input filter sends
+// with its write lock held, and a full queue drops the command rather than stall the keys.
+func queue() (<-chan control.Command, func(control.Command)) {
+	c := make(chan control.Command, 8)
+	return c, func(cmd control.Command) {
+		select {
+		case c <- cmd:
+		default:
+		}
+	}
 }
 
 // shoo hides or shows the pets of the littlepaws this shell runs in, and returns the status to

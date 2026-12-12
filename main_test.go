@@ -528,6 +528,27 @@ func TestShoo(t *testing.T) {
 // ToggleHide hides the pets: the loop calls hide in place of step, at once and then on output, at
 // most once a tick, and nothing else. The next ToggleHide steps them at once, with none of the
 // time hidden.
+// The hotkey's send never waits, even while the loop is not reading: the input filter calls it
+// with its write lock held.
+func TestCommandNeverWaits(t *testing.T) {
+	cmds, send := queue()
+	done := make(chan struct{})
+	go func() {
+		for range 100 {
+			send(control.ToggleHide)
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a send waited on a full queue")
+	}
+	if len(cmds) == 0 {
+		t.Error("nothing was queued")
+	}
+}
+
 func TestToggleHides(t *testing.T) {
 	steps, hides := make(chan time.Duration, 100), make(chan time.Time, 100)
 	nudge, cmds := make(chan struct{}, 1), make(chan control.Command)

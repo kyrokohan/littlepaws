@@ -1,9 +1,9 @@
 # Design
 
-littlepaws starts your shell on a pseudo-terminal and copies every byte through unchanged, both ways, with one exception: the terminal's answers to littlepaws' own question about where the cursor is, which it keeps. It also plays the shell's output onto a shadow copy of the screen, which tells it where text and the cursor are. Between the shell's writes it draws the pet, which may stand in front of text, and a small `lp` badge at the top right. Before the shell's next bytes go on, it writes the covered text back from the shadow.
+littlepaws starts your shell on a pseudo-terminal and copies every byte through unchanged, both ways, with two exceptions on the way in: the terminal's answers to littlepaws' own question about where the cursor is, and littlepaws' own hotkey. It keeps both. It also plays the shell's output onto a shadow copy of the screen, which tells it where text and the cursor are. Between the shell's writes it draws the pet, which may stand in front of text, and a small `lp` badge at the top right. Before the shell's next bytes go on, it writes the covered text back from the shadow.
 
 ```
-keys:    real terminal -> littlepaws -> PTY -> zsh, vim, ...    (copied untouched, less the answers to littlepaws' own cursor question)
+keys:    real terminal -> littlepaws -> PTY -> zsh, vim, ...    (copied untouched, less the answers to littlepaws' own cursor question and its hotkey)
 output:  zsh, vim, ... -> PTY -> littlepaws -> real terminal    (copied untouched)
                                     |-> shadow screen: where text and the cursor are
                                     '-> pet frames, written only between the shell's writes
@@ -34,7 +34,7 @@ Text is ground. When the text under the pet goes away, after `clear` for example
    - The top row, with the shadow's cursor lower and the column as expected: the terminal cleared to the cursor. The shadow drops the rows above its cursor. The next frame writes the shadow's text into every cell a pet or the badge touched since the last matching answer, and into the cells the terminal moved those to.
    - Any other row: rule 6.
 
-   The answer arrives with your keys. `internal/input` takes it out and nothing else. It keeps the order in which littlepaws and the child asked, and passes the child's own answers on untouched. While no answer is awaited it does not look at input. A terminal that never answers is asked once.
+   The answer arrives with your keys. `internal/input` takes it out, and otherwise only the hotkey (How pets behave). It keeps the order in which littlepaws and the child asked, and passes the child's own answers on untouched. While no answer is awaited it looks at input only for the hotkey. A terminal that never answers is asked once.
 9. Forget the screen after a resize. A terminal wraps its lines again and moves its rows when the window changes size, before any program hears of it, and does not say how. So what was drawn then is not put back, where other text may now be, and the shadow starts again from a point where its cursor is the terminal's:
    - the child's first cursor position (`CSI H` or `CSI f`) after the resize, which a full-screen program sends when it paints again; or
    - the terminal's answer to a cursor position request, sent alone once the window has kept its size for a quarter of a second and the child has been quiet. The shadow's cursor moves to the answer. It is used only if nothing was written since the request and it is not in the last two columns.
@@ -80,10 +80,19 @@ Each pet has a mind, stepped with the time gone by and what it senses: the terra
 - When you type with the cursor on its rows and a few columns away, it leaves: to a spot off the cursor's row, or along the ground away from the cursor.
 - Pets are stepped 12 times a second while one moves or output arrives.
 - `littlepaws shoo`, run inside littlepaws, hides the pets; run again, it shows them where they were. Hidden, they do not age. It signals the littlepaws named in its environment, after checking that the process is one.
+- `Ctrl-]` is the hotkey, in every program. Pressed alone, it waits for the next key:
+  - `s` hides the pets, or shows them again where they were, as `littlepaws shoo` does;
+  - `Ctrl-]` again sends one `Ctrl-]` to the program;
+  - any other key goes to the program after the `Ctrl-]`, both unchanged.
+- The hotkey is known in three encodings: the plain byte, and the two a terminal sends when a program asks for fuller key reports (`CSI 93 ; 5 u` and `CSI 27 ; 5 ; 93 ~`).
 
 Known limits:
 - A pet with no spot off the cursor's row and no room to walk stays where it is.
 - `shoo` reaches only the littlepaws named in its environment: not through ssh, or a shell started without that variable.
+- The hotkey counts only when it arrives alone, as a typed key does. Inside a paste, or typed so fast that it arrives with the next key, it goes to the program.
+- A program can ask the terminal for other key encodings, with lock keys or key releases. There the hotkey is not recognised and goes to the program; `littlepaws shoo` still works.
+- One `Ctrl-]` reaches a program only with the next key. Press it twice.
+- The hotkey cannot be changed or turned off yet.
 
 ## The badge
 
@@ -141,8 +150,8 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 | `pet.Think` is a pure step: the mind, the pet, the terrain, `pet.Senses` and the elapsed time in; the mind (pose, frame, facing) and the moved pet out. | New behaviours, moods and reactions |
 | Pets are a list of plain data, never a singleton. Physics is a pure step that takes the pet, the terrain, the boxes other pets hold and the elapsed time. | More than one pet |
 | One `Config` struct, filled in `main.go`. No other package reads flags, files or the environment. | A config file |
-| `control.Command` values arrive on one channel in the pets' loop. | Commands from a signal, a hotkey or a socket |
-| The relay's input direction is its own goroutine, and every key passes through `internal/input`. | An input filter for a hotkey and mouse play |
+| `control.Command` values arrive on one channel in the pets' loop, from a signal (`shoo`) and from the hotkey. | Commands from a socket |
+| The relay's input direction is its own goroutine, and every key passes through `internal/input`. | Mouse play |
 
 Time is passed in, never read, so the whole pipeline replays from recorded sessions in tests.
 
@@ -151,17 +160,17 @@ Time is passed in, never read, so the whole pipeline replays from recorded sessi
 | | Keys you type | What programs print |
 |---|---|---|
 | Read as content | Never | The cells under a pet or the badge are copied, so they can be put back. Changed rows may be matched against triggers built into the binary, and the shell's command marks read (start, finish, exit status) |
-| Recognised by shape | While a cursor position answer is awaited, input is searched for that answer's shape: littlepaws' own is taken out, a program's own is passed on. Otherwise only the hotkey and the one key after it, and mouse reports while play mode is on | Blank, text or unsure, per cell |
-| Reaches pet code as | How many times keys were passed on since the pet last looked, never which keys | Which cells are blank, text or unsure and where the cursor is, trigger numbers and exit statuses, never text |
-| Held in memory | At most an unfinished cursor answer or mouse report, for milliseconds | The visible screen, as the terminal holds it, and no scrollback of the main screen. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet or the badge covers, until it is put back. These buffers are reused, not wiped. The emulator library also keeps the window title and working directory last reported, the payload of the last string sequence (a clipboard write, for example, up to 4 MB), up to 4,096 distinct non-ASCII characters it has seen, and up to 10,000 lines scrolled off the alternate screen (#23). |
-| Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests | To your terminal, unchanged. The shadow's text for a cell a pet or the badge covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. When it leaves it writes a fixed reset of the style, the cursor and the screen, which holds no text. |
+| Recognised by shape | While a cursor position answer is awaited, input is searched for that answer's shape: littlepaws' own is taken out, a program's own is passed on. A read that holds the hotkey and nothing else is kept, and the next read is checked for being `s` or the hotkey again. Nothing else is looked at | Blank, text or unsure, per cell |
+| Reaches pet code as | How many times keys were passed on since the pet last looked, and the hotkey's command, hide. Never which keys | Which cells are blank, text or unsure and where the cursor is, trigger numbers and exit statuses, never text |
+| Held in memory | At most an unfinished cursor answer, for milliseconds, and the hotkey's own bytes until the next key | The visible screen, as the terminal holds it, and no scrollback of the main screen. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet or the badge covers, until it is put back. These buffers are reused, not wiped. The emulator library also keeps the window title and working directory last reported, the payload of the last string sequence (a clipboard write, for example, up to 4 MB), up to 4,096 distinct non-ASCII characters it has seen, and up to 10,000 lines scrolled off the alternate screen (#23). |
+| Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests, the hotkey, and an `s` after it | To your terminal, unchanged. The shadow's text for a cell a pet or the badge covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. When it leaves it writes a fixed reset of the style, the cursor and the screen, which holds no text. |
 | Stored, logged or sent | Never | Never. littlepaws has no network code. |
 
 Tests hold this line:
 - No package imports `net`.
 - `internal/screen`, `internal/overlay` and `internal/input`, the packages that can see text or keys, import neither `os` nor `log`. The overlay's only way out is the one writer it is handed, and the filter's is the shell's pseudo-terminal.
-- With no answer awaited, the input filter passes every byte on unchanged (fuzzed).
-- `internal/input` hands out a count of the writes it passed on, and nothing else about them.
+- With no answer awaited and no read that is the hotkey alone, the input filter passes every byte on unchanged (fuzzed).
+- `internal/input` hands out a count of the writes it passed on and the hotkey's commands, and nothing else about the keys.
 - Nothing outside `internal/overlay` calls `AppendRestore`, which turns cells into put-back bytes.
 - `-debug-grid` writes a mask (blank, text, unsure, cursor), never characters.
 - `internal/pet` and `internal/skin` import neither `screen` nor `overlay`, and none of their types has a string, byte or rune field. A skin's art is constant text in the source, turned into pixels before `main` runs.
