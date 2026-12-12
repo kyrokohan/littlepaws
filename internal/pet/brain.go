@@ -26,6 +26,7 @@ const (
 	napOdds    = 4                // one rest in napOdds is a nap
 	napMin     = 30 * time.Second
 	napMax     = 90 * time.Second
+	purrTime   = 1500 * time.Millisecond // a pet purrs this long when petted
 )
 
 // act is what a mind is doing.
@@ -56,6 +57,7 @@ type Mind struct {
 	tx, ty int           // where the crouch jumps to
 	calm   time.Duration // how long until typing near it can send it away again
 	rested time.Duration // how long the rest has lasted
+	purr   time.Duration // how long it still purrs
 	rng    rand.PCG
 }
 
@@ -68,6 +70,7 @@ func NewMind(seed uint64) Mind { return Mind{rng: *rand.NewPCG(seed, 0)} }
 // all of it.
 func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (Mind, Pet) {
 	m.calm = max(m.calm-dt, 0)
+	m.purr = max(m.purr-dt, 0)
 	switch m.act {
 	case landing:
 		if m.left -= dt; m.left <= 0 {
@@ -104,20 +107,33 @@ func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (M
 	return m.show(p), p
 }
 
-// Rest is how long the pet will stay as it is: until it sits, loafs or ends its rest, or 0 while
-// it moves.
+// Rest is how long the pet will stay as it is: until it sits, loafs, ends its rest or stops
+// purring, or 0 while it moves.
 func (m Mind) Rest() time.Duration {
 	if m.act != resting {
 		return 0
 	}
+	rest := m.left
 	switch {
 	case m.rested < sitAfter:
-		return min(m.left, sitAfter-m.rested)
+		rest = min(rest, sitAfter-m.rested)
 	case m.rested < loafAfter:
-		return min(m.left, loafAfter-m.rested)
+		rest = min(rest, loafAfter-m.rested)
 	}
-	return m.left
+	if m.purr > 0 {
+		rest = min(rest, m.purr)
+	}
+	return rest
 }
+
+// Petted is m petted: it purrs for a moment, whatever it is doing, and does nothing else for it.
+func (m Mind) Petted() Mind {
+	m.purr = purrTime
+	return m
+}
+
+// Purring reports whether the pet still purrs from its last petting.
+func (m Mind) Purring() bool { return m.purr > 0 }
 
 // rest starts a rest of a random length: one in napOdds a nap.
 func (m Mind) rest() Mind {

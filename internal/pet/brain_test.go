@@ -340,6 +340,36 @@ func napping(t *testing.T) (Mind, Pet, Terrain) {
 	return mi, Pet{X: 3, Y: 16, W: 10, H: 6, FootL: 3, FootR: 7}, tr
 }
 
+// Petted, a pet purrs for purrTime and no longer, its rest wakes for the purr's end, and it keeps
+// its pose: a loafing cat goes on loafing.
+func TestPettedPurrs(t *testing.T) {
+	mi, p, tr := napping(t)
+	for range int(20 * time.Second / tick) {
+		mi, p = Think(mi, p, tr, nil, Senses{}, tick)
+	}
+	if mi.Pose != skin.Sleep {
+		t.Fatalf("not loafing after 20 s: %v", mi.Pose)
+	}
+	mi = mi.Petted()
+	if !mi.Purring() || mi.Rest() != purrTime {
+		t.Fatalf("petted: purring %v, rest %v; want true, %v", mi.Purring(), mi.Rest(), purrTime)
+	}
+	var purred time.Duration
+	for mi.Purring() {
+		if purred > 2*purrTime {
+			t.Fatal("still purring")
+		}
+		mi, p = Think(mi, p, tr, nil, Senses{}, tick)
+		purred += tick
+		if mi.Pose != skin.Sleep {
+			t.Fatalf("showed %v while purring", mi.Pose)
+		}
+	}
+	if purred < purrTime || purred > purrTime+tick {
+		t.Errorf("purred %v, want %v", purred, purrTime)
+	}
+}
+
 // Resting, it stands, sits after sitAfter and loafs after loafAfter, and does not move.
 func TestSitsThenLoafs(t *testing.T) {
 	mi, p, tr := napping(t)
