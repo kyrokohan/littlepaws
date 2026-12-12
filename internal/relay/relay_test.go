@@ -77,6 +77,7 @@ type session struct {
 	outer  *os.File      // what a terminal emulator holds
 	tty    *os.File      // what the relay holds
 	before *unix.Termios // tty's settings before the relay started
+	cmd    *exec.Cmd     // the child
 	done   chan result
 
 	mu    sync.Mutex
@@ -125,6 +126,7 @@ func startWith(t *testing.T, mode string, keys func(io.Writer) io.Writer, closin
 	}()
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), childEnv+"="+mode)
+	s.cmd = cmd
 	go func() {
 		status, err := Run(tty, tty, cmd, func(cols, rows int) {
 			s.mu.Lock()
@@ -281,6 +283,28 @@ func TestExitStatusPassesThrough(t *testing.T) {
 
 // closing runs while the terminal is still raw, so what it writes, the pets put back, goes out as
 // the relay sent everything else; the settings come back after it.
+// keys gets the pseudo-terminal with the terminal raw, so the answer to a request littlepaws
+// makes then is not echoed, and before the child starts, so no request of the child's is missed.
+func TestKeysOnceRawBeforeTheChild(t *testing.T) {
+	sc, seen := make(chan *session, 1), make(chan [2]bool, 1)
+	s := startWith(t, "exit", func(w io.Writer) io.Writer {
+		s := <-sc
+		now, err := unix.IoctlGetTermios(int(s.tty.Fd()), ioctlGetTermios)
+		seen <- [2]bool{err == nil && *now != *s.before, s.cmd.Process == nil}
+		return w
+	}, nil)
+	sc <- s
+	s.wait(t)
+	select {
+	case r := <-seen:
+		if !r[0] || !r[1] {
+			t.Errorf("keys ran with the terminal raw %v and the child not started %v", r[0], r[1])
+		}
+	default:
+		t.Fatal("keys did not run")
+	}
+}
+
 func TestClosingRunsBeforeRestore(t *testing.T) {
 	raw := make(chan bool, 1)
 	s := startWith(t, "exit", nil, func(s *session) {

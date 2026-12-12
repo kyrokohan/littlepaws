@@ -22,8 +22,8 @@ const drainGrace = 250 * time.Millisecond
 // Run starts cmd on a new pseudo-terminal the size of in, puts in into raw mode, copies bytes
 // both ways until the child exits, restores in, and returns the child's exit status. Each chunk
 // of the child's output is one write to out. resized, if not nil, hears each new size. keys, if
-// not nil, is handed the pseudo-terminal and returns what the input is written to instead.
-// closing, if not nil, runs on every return once in is raw, before its settings are restored.
+// not nil, is handed the pseudo-terminal once in is raw and before the child starts, and returns
+// what the input is written to instead. closing, if not nil, runs on every return once in is raw, before its settings are restored.
 func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int), keys func(io.Writer) io.Writer, closing func()) (int, error) {
 	master, slave, err := openPTY()
 	if err != nil {
@@ -57,6 +57,12 @@ func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int)
 		// Deferred after the restore, so it runs before it: what it writes goes out raw.
 		defer closing()
 	}
+	// Before the child starts, so the filter hears of every request it makes; once raw, so an
+	// answer to one of littlepaws' own is never echoed.
+	var to io.Writer = master
+	if keys != nil {
+		to = keys(master)
+	}
 
 	err = cmd.Start()
 	slave.Close()
@@ -82,10 +88,6 @@ func Run(in *os.File, out io.Writer, cmd *exec.Cmd, resized func(cols, rows int)
 	}()
 	// shortcut: this goroutine stays blocked reading in after Run returns, harmless while the
 	// process exits right after; a caller that lives on needs a read it can cancel.
-	var to io.Writer = master
-	if keys != nil {
-		to = keys(master)
-	}
 	go io.Copy(to, in)
 
 	exited := make(chan error, 1)

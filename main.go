@@ -4,6 +4,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -92,7 +93,6 @@ func run() int {
 	// The terminal's answers to the overlay's cursor requests come back with the keys, and so
 	// does the hotkey.
 	keys := input.New(ov.CursorAt, send)
-	ov.Ask(keys.Asked)
 	pets, err := newPets(ov, shadow, cat, keys.Keys, uint64(time.Now().UnixNano()))
 	if err != nil {
 		ov.Close()
@@ -102,7 +102,11 @@ func run() int {
 	ov.Nudge(nudge)
 	go guard(func() { loop(pets.step, pets.hide, pets.stroke, nudge, cmds) }, ov.Fail)
 	// Closed before the terminal's settings are restored, and again for a return before raw mode.
-	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, keys.To, func() { ov.Close() })
+	// The overlay asks nothing until the keys path is live: an answer before raw mode is echoed.
+	status, err := relay.Run(os.Stdin, ov, cmd, ov.Resize, func(w io.Writer) io.Writer {
+		ov.Ask(keys.Asked)
+		return keys.To(w)
+	}, func() { ov.Close() })
 	// Printed with the terminal restored; the status stays the shell's.
 	if fault := ov.Close(); fault != nil {
 		fmt.Fprintln(os.Stderr, "littlepaws:", fault)
