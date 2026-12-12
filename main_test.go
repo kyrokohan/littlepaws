@@ -298,7 +298,7 @@ func TestCatLivesOnScreen(t *testing.T) {
 	poses := thinkUntil(t, w, "on the floor", func(c critter) bool {
 		return c.body.Y == 2*rows && c.mind.Pose == skin.Idle
 	})
-	if want := []skin.Pose{skin.Fall, skin.Land, skin.Idle}; !slices.Equal(poses, want) {
+	if want := []skin.Pose{skin.Startled, skin.Fall, skin.Land, skin.Idle}; !slices.Equal(poses, want) {
 		t.Errorf("after the clear it showed %v, want %v", poses, want)
 	}
 	term.settled(t)

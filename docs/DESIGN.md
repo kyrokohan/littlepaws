@@ -9,7 +9,7 @@ output:  zsh, vim, ... -> PTY -> littlepaws -> real terminal    (copied untouche
                                     '-> pet frames, written only between the shell's writes
 ```
 
-Text is ground. When the text under the pet goes away, after `clear` for example, the pet falls.
+Text is ground. When the text under the pet goes away, after `clear` for example, the pet startles and falls.
 
 ## Injection rules
 
@@ -76,6 +76,7 @@ Each pet has a mind, stepped with the time gone by and what it senses: the terra
 - At rest it stands, sits after a few seconds, and loafs after a few more. One rest in four is a nap of half a minute or more.
 - A sitting or loafing pet does not move, so it writes nothing (rule 7).
 - It crouches before a jump and as it lands.
+- When the text under it goes, as after `clear`, it startles for a moment, in place, and then falls.
 - Its choices come from a seed set at start.
 - When you type with the cursor on its rows and a few columns away, it leaves: to a spot off the cursor's row, or along the ground away from the cursor.
 - Pets are stepped 12 times a second while one moves or output arrives.
