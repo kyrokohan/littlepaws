@@ -140,17 +140,11 @@ func TestMirror(t *testing.T) {
 	}
 }
 
-// Every solid coat is orange's art with each colour swapped for the coat's, every coat keeps the
-// nose pink, and eyes show against the coat.
+// Every coat draws orange's shapes, keeps the nose pink, has eyes, open and closed, that show
+// against its coat, and shows no calico patches unless it is the calico.
 func TestCoats(t *testing.T) {
 	for c := range NumCoats {
 		pal := coats[c]
-		swap := map[engine.Color]engine.Color{}
-		for l, n := range coats[Orange] {
-			if n != 0 {
-				swap[engine.Palette(n)] = engine.Palette(pal[l])
-			}
-		}
 		for l, n := range pal {
 			if (n == 0) != (coats[Orange][l] == 0) {
 				t.Errorf("%s: letter %q is a colour in one coat and not the other", coatNames[c], rune(l))
@@ -159,11 +153,11 @@ func TestCoats(t *testing.T) {
 		if pal['p'] != coats[Orange]['p'] {
 			t.Errorf("%s: the nose is %d, not the pink of the others", coatNames[c], pal['p'])
 		}
-		if pal['k'] == pal['o'] || pal['d'] == pal['o'] {
+		if pal['k'] == pal['o'] || pal['c'] == pal['o'] {
 			t.Errorf("%s: eyes or closed eyes are the coat's colour", coatNames[c])
 		}
-		if c == Calico {
-			continue // its patches are other colours, held by TestCalico
+		if c != Calico && (pal['a'] != pal['o'] || pal['b'] != pal['o'] || pal['g'] != pal['o']) {
+			t.Errorf("%s: a calico patch shows", coatNames[c])
 		}
 		for size := range 2 {
 			orange, coat := Cats[Orange][size], Cats[c][size]
@@ -173,12 +167,8 @@ func TestCoats(t *testing.T) {
 						want, got := orange.Frame(p, i, left), coat.Frame(p, i, left)
 						for y := range orange.H {
 							for x := range orange.W {
-								w := want.At(x, y)
-								if !w.IsDefault() {
-									w = swap[w]
-								}
-								if g := got.At(x, y); g != w {
-									t.Fatalf("%s, size %d, %v %d, left %t: pixel (%d, %d) is %v, want %v", coatNames[c], size+3, p, i+1, left, x, y, g, w)
+								if want.At(x, y).IsDefault() != got.At(x, y).IsDefault() {
+									t.Fatalf("%s, size %d, %v %d, left %t: pixel (%d, %d) is not orange's shape", coatNames[c], size+3, p, i+1, left, x, y)
 								}
 							}
 						}
