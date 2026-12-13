@@ -32,8 +32,21 @@ import (
 // envPID names the running littlepaws in its shell's environment, so a second one refuses.
 const envPID = "LITTLEPAWS_PID"
 
-// sizes are the cats -size picks from, by how many rows tall they are.
-var sizes = map[int]*skin.Skin{3: skin.Cat, 4: skin.Cat4}
+// colors name the cat's coats, as -poses shows them. Orange is the default.
+var colors = [skin.NumCoats]string{skin.Orange: "orange", skin.Black: "black", skin.Grey: "grey", skin.White: "white"}
+
+// sizes are how many rows tall -size may make the cat, the default first: skin.Cats' order.
+var sizes = [2]int{3, 4}
+
+// catSkin is the cat of coat c, rows tall; nil for a size that does not ship.
+func catSkin(c skin.Coat, rows int) *skin.Skin {
+	for i, n := range sizes {
+		if n == rows {
+			return skin.Cats[c][i]
+		}
+	}
+	return nil
+}
 
 // version is the release this program is: the release workflow sets it. Built any other way it
 // is empty, and -version prints what the build recorded.
@@ -74,8 +87,8 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "littlepaws: unknown command %q; the one command is shoo\n", args[0])
 		return 2
 	}
-	cat, ok := sizes[*size]
-	if !ok {
+	cat := catSkin(skin.Orange, *size)
+	if cat == nil {
 		fmt.Fprintln(os.Stderr, "littlepaws: -size is 3 or 4")
 		return 2
 	}
@@ -299,7 +312,8 @@ func heart(p pet.Pet, left bool) overlay.Cell {
 	return overlay.Cell{X: x, Y: (p.Y-p.H)>>1 - 1, Glyph: '♥', FG: heartColour, NoBG: true}
 }
 
-// The badge's colours: the cat's coat while the pets show, mid grey while they are hidden.
+// The badge's colours: orange while the pets show, whatever the cat's coat, so a grey cat's badge
+// never reads as hidden; mid grey while they are hidden.
 const (
 	badgeShown  = 215
 	badgeHidden = 244

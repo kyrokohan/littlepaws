@@ -11,11 +11,25 @@ import (
 	"github.com/kyrokohan/littlepaws/internal/skin"
 )
 
-// sheets are the skins -poses shows, by the name it gives them.
-var sheets = []struct {
+// sheet is a skin -poses shows, under its name.
+type sheet struct {
 	name string
 	s    *skin.Skin
-}{{"cat, -size 3 (the default)", skin.Cat}, {"cat, -size 4", skin.Cat4}}
+}
+
+// sheets are the skins -poses shows: every colour, in every size.
+var sheets = func() (all []sheet) {
+	for c, color := range colors {
+		for _, n := range sizes {
+			name := fmt.Sprintf("%s cat, -size %d", color, n)
+			if skin.Coat(c) == skin.Orange && n == sizes[0] {
+				name += " (the default)"
+			}
+			all = append(all, sheet{name, catSkin(skin.Coat(c), n)})
+		}
+	}
+	return all
+}()
 
 // sheetBand is how many frames go side by side: five of the widest skin fit in 80 columns.
 const sheetBand = 5

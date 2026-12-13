@@ -99,7 +99,7 @@ Known limits:
 
 ## The badge
 
-A two-letter `lp` at the top right shows that littlepaws is on: orange while the pets show, grey while they are hidden.
+A two-letter `lp` at the top right shows that littlepaws is on: orange while the pets show, whatever the cat's colour, and grey while they are hidden.
 
 - It is two cells, drawn as a pet's are, so every injection rule holds for it.
 - It sits in the two cells before the last column, on the topmost row where both are blank and neither is the cursor's. With no such row it sits on the topmost row where both are sure, and covers text there.
@@ -139,10 +139,10 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 - A frame's bottom edge is the pet's feet. In the air they may be half a row off the grid: the picture then sits one pixel lower and spans one more row.
 - A cell with one pixel of the pet is a half block on the terminal's own background, so that cell loses its character while the pet is there. A cell with no pixel is not drawn, and its text shows.
 - A walking pet shows the walk frame of its column, so its legs follow distance, and it faces the way it moves.
-- The cat comes in two sizes, 3 rows tall (the default) and 4, picked with `-size`.
+- The cat comes in two sizes, 3 rows tall (the default) and 4, and in four colours: orange (the default), black, grey and white. A colour is another palette over the same art. `-size` picks the size.
 - The heart over a petted cat is one character, `♥`, in the pink of its nose, on the terminal's own background.
 - Terminal.app is not supported. littlepaws runs there, and glonk draws the pets in whole cells, but nothing is checked or fixed for it.
-- `littlepaws -poses` prints every frame.
+- `littlepaws -poses` prints every frame of every colour and size, under its name.
 
 ## Extension points
 

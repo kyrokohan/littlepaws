@@ -1,17 +1,44 @@
 package skin
 
-// The cat is orange with a white muzzle and paws: side-on, its head turned to you, its tail up.
-// A line is a half row, so the art looks twice as tall here as on screen.
-var catPalette = palette{
-	'o': 215, // coat
-	'd': 173, // stripes, tail tip, closed eyes
-	'w': 255, // muzzle, paws
-	'k': 16,  // eyes
-	'p': 211, // nose
+// Coat is a cat's colour: another palette over the same art.
+type Coat uint8
+
+const (
+	Orange Coat = iota // the default
+	Black
+	Grey
+	White
+	NumCoats
+)
+
+// coats colour the cat's art: side-on, its head turned to you, its tail up, with a white muzzle
+// and paws. Every nose is the same pink, which the heart over a petted cat matches.
+var coats = [NumCoats]palette{
+	//      coat      stripes, tail tip, closed eyes; muzzle, paws; eyes;  nose
+	Orange: {'o': 215, 'd': 173, 'w': 255, 'k': 16, 'p': 211},
+	Black:  {'o': 238, 'd': 244, 'w': 255, 'k': 220, 'p': 211}, // charcoal, or it vanishes on a dark theme
+	Grey:   {'o': 248, 'd': 240, 'w': 255, 'k': 16, 'p': 211},
+	White:  {'o': 255, 'd': 248, 'w': 255, 'k': 16, 'p': 211},
 }
 
-// Cat is the cat 3 rows tall, the default: 10 columns, its feet the middle 4 columns.
-var Cat = build(10, 6, 3, 7, catPalette, [NumPoses][]string{
+// Cats are the cats by coat, then 3 rows tall (10 columns, its feet the middle 4) and 4 rows tall
+// (12 columns, its feet the middle 4).
+var Cats = func() (c [NumCoats][2]*Skin) {
+	for coat, pal := range coats {
+		c[coat] = [2]*Skin{build(10, 6, 3, 7, pal, catArt), build(12, 8, 4, 8, pal, cat4Art)}
+	}
+	return c
+}()
+
+// Cat and Cat4 are the orange cats, 3 rows tall (the default) and 4.
+var (
+	Cat  = Cats[Orange][0]
+	Cat4 = Cats[Orange][1]
+)
+
+// catArt is the cat 3 rows tall. A line is a half row, so the art looks twice as tall here as on
+// screen.
+var catArt = [NumPoses][]string{
 	Idle: {catIdle},
 	Walk: {catIdle, catStep},
 	Jump: {`
@@ -56,7 +83,7 @@ var Cat = build(10, 6, 3, 7, catPalette, [NumPoses][]string{
 		.ooooowpwo
 		...o..o...
 		...w..w...`},
-})
+}
 
 const (
 	catIdle = `
@@ -75,8 +102,8 @@ const (
 		....ww....`
 )
 
-// Cat4 is the cat 4 rows tall, drawn as Cat is.
-var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
+// cat4Art is the cat 4 rows tall, drawn as catArt is.
+var cat4Art = [NumPoses][]string{
 	Idle: {cat4Idle},
 	Walk: {cat4Idle, cat4Step},
 	Jump: {`
@@ -133,7 +160,7 @@ var Cat4 = build(12, 8, 4, 8, catPalette, [NumPoses][]string{
 		..oooooooo..
 		...o.o..o.o.
 		...w.w..w.w.`},
-})
+}
 
 const (
 	cat4Idle = `

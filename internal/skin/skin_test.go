@@ -15,11 +15,22 @@ import (
 
 var update = flag.Bool("update", false, "rewrite testdata/frames.golden")
 
-// skins are the skins that ship, by the name the tests give them.
-var skins = []struct {
+// named is a skin by the name the tests give it.
+type named struct {
 	name string
 	s    *Skin
-}{{"cat", Cat}, {"cat4", Cat4}}
+}
+
+// coatNames name the coats in the tests' messages.
+var coatNames = [NumCoats]string{"orange", "black", "grey", "white"}
+
+// skins are the skins that ship: every coat, 3 rows tall and 4.
+var skins = func() (all []named) {
+	for c, cats := range Cats {
+		all = append(all, named{"cat " + coatNames[c], cats[0]}, named{"cat4 " + coatNames[c], cats[1]})
+	}
+	return all
+}()
 
 // fixed holds the xterm-256 colours no theme changes, 16 to 255.
 var fixed = func() map[engine.Color]bool {
@@ -129,6 +140,52 @@ func TestMirror(t *testing.T) {
 	}
 }
 
+// Every coat is orange's art with each colour swapped for the coat's, the nose kept pink, and eyes
+// that show against the coat.
+func TestCoats(t *testing.T) {
+	for c := range NumCoats {
+		pal := coats[c]
+		swap := map[engine.Color]engine.Color{}
+		for l, n := range coats[Orange] {
+			if n != 0 {
+				swap[engine.Palette(n)] = engine.Palette(pal[l])
+			}
+		}
+		for l, n := range pal {
+			if (n == 0) != (coats[Orange][l] == 0) {
+				t.Errorf("%s: letter %q is a colour in one coat and not the other", coatNames[c], rune(l))
+			}
+		}
+		if pal['p'] != coats[Orange]['p'] {
+			t.Errorf("%s: the nose is %d, not the pink of the others", coatNames[c], pal['p'])
+		}
+		if pal['k'] == pal['o'] || pal['d'] == pal['o'] {
+			t.Errorf("%s: eyes or closed eyes are the coat's colour", coatNames[c])
+		}
+		for size := range 2 {
+			orange, coat := Cats[Orange][size], Cats[c][size]
+			for p := range NumPoses {
+				for i := range orange.Len(p) {
+					for _, left := range []bool{false, true} {
+						want, got := orange.Frame(p, i, left), coat.Frame(p, i, left)
+						for y := range orange.H {
+							for x := range orange.W {
+								w := want.At(x, y)
+								if !w.IsDefault() {
+									w = swap[w]
+								}
+								if g := got.At(x, y); g != w {
+									t.Fatalf("%s, size %d, %v %d, left %t: pixel (%d, %d) is %v, want %v", coatNames[c], size+3, p, i+1, left, x, y, g, w)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestFrameWraps(t *testing.T) {
 	if Cat.Frame(Walk, 2, false) != Cat.Frame(Walk, 0, false) || Cat.Frame(Walk, -1, false) != Cat.Frame(Walk, 1, false) {
 		t.Error("walk's frame index does not wrap")
@@ -143,13 +200,14 @@ func TestFrameWraps(t *testing.T) {
 // against testdata/frames.golden. The half blocks alone miss a colour change inside a cell.
 func TestGolden(t *testing.T) {
 	letter := map[engine.Color]byte{}
-	for c, n := range catPalette {
+	for c, n := range coats[Orange] {
 		if n != 0 {
 			letter[engine.Palette(n)] = byte(c)
 		}
 	}
 	var b strings.Builder
-	for _, sk := range skins {
+	// Orange alone: the other coats are held by TestCoats, as the same art in other colours.
+	for _, sk := range []named{{"cat", Cat}, {"cat4", Cat4}} {
 		s := sk.s
 		fb, err := engine.NewFrameBuffer(s.W, s.H/2)
 		if err != nil {
