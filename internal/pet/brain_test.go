@@ -560,23 +560,34 @@ func TestCurious(t *testing.T) {
 		}
 		return mi, p, tr
 	}
-	for _, cursor := range []int{0, 15} {
-		mi, p, tr := quietFor(20, 0)
-		if mi.Pose != skin.Sleep {
-			t.Fatalf("not loafing after 20 s: %v", mi.Pose)
-		}
-		tr.CursorX = cursor
-		mi, p = Think(mi, p, tr, nil, Senses{Changed: true}, tick)
-		if mi.Pose != skin.Idle || mi.Left != (cursor == 0) {
-			t.Errorf("cursor at %d, a change after 20 s quiet: %v facing left %t, want it standing, facing the cursor", cursor, mi.Pose, mi.Left)
-		}
-		for at := tick; at < lookTime; at += tick {
-			if mi, p = Think(mi, p, tr, nil, Senses{}, tick); mi.act != resting || mi.Pose != skin.Idle {
-				t.Fatalf("%v into its look it shows %v", at, mi.Pose)
+	// As zsh does it on Enter, the key can come a step before the change.
+	triggers := map[string][]Senses{
+		"a change":                   {{Changed: true}},
+		"a key":                      {{Keys: 1}},
+		"a key, then a change":       {{Keys: 1}, {Changed: true}},
+		"a key and a change at once": {{Keys: 1, Changed: true}},
+	}
+	for name, steps := range triggers {
+		for _, cursor := range []int{0, 15} {
+			mi, p, tr := quietFor(20, 0)
+			if mi.Pose != skin.Sleep {
+				t.Fatalf("not loafing after 20 s: %v", mi.Pose)
 			}
-		}
-		if mi, _ = Think(mi, p, tr, nil, Senses{}, tick); mi.act == resting {
-			t.Errorf("cursor at %d: still resting %v after it looked", cursor, lookTime)
+			tr.CursorX = cursor
+			for _, s := range steps {
+				mi, p = Think(mi, p, tr, nil, s, tick)
+			}
+			if mi.Pose != skin.Idle || mi.Left != (cursor == 0) {
+				t.Errorf("cursor at %d, %s after 20 s quiet: %v facing left %t, want it standing, facing the cursor", cursor, name, mi.Pose, mi.Left)
+			}
+			for at := tick * time.Duration(len(steps)); at < lookTime; at += tick {
+				if mi, p = Think(mi, p, tr, nil, Senses{}, tick); mi.act != resting || mi.Pose != skin.Idle {
+					t.Fatalf("%s: %v into its look it shows %v", name, at, mi.Pose)
+				}
+			}
+			if mi, _ = Think(mi, p, tr, nil, Senses{}, tick); mi.act == resting {
+				t.Errorf("cursor at %d, %s: still resting %v after it looked", cursor, name, lookTime)
+			}
 		}
 	}
 	for _, tc := range []struct {
@@ -585,6 +596,7 @@ func TestCurious(t *testing.T) {
 	}{
 		{"a change after 5 s quiet", 5, 0},
 		{"a change 5 s after a key", 20, 15},
+		{"a change 5 s after a key, under 10 s from the start", 8, 3},
 	} {
 		mi, p, tr := quietFor(tc.quiet, tc.keyAt)
 		tr.CursorX = 0

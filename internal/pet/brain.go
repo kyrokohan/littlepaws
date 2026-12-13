@@ -117,8 +117,10 @@ func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (M
 		case s.Ended && s.Took >= longTime && t.lands(p, p.X, p.Y):
 			// A long command ended well (a failure flinched above): it hops where it stands.
 			m = m.crouch(p, p.X, p.Y)
-		case s.Changed && quiet >= quietTime:
-			// Curious: it stands, faces the cursor, and chooses again a little later.
+		case (s.Keys > 0 || s.Changed) && quiet >= quietTime:
+			// Curious: it stands, faces the cursor, and chooses again a little later. A key counts
+			// as a change does: on Enter zsh first writes a mode change, so the key's step sees no
+			// change, and the change's step no longer sees the quiet.
 			m.rested, m.left = 0, lookTime
 			m.Left = t.CursorX < p.X+p.W/2
 		case m.left > 0:
