@@ -139,10 +139,19 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 - A frame's bottom edge is the pet's feet. In the air they may be half a row off the grid: the picture then sits one pixel lower and spans one more row.
 - A cell with one pixel of the pet is a half block on the terminal's own background, so that cell loses its character while the pet is there. A cell with no pixel is not drawn, and its text shows.
 - A walking pet shows the walk frame of its column, so its legs follow distance, and it faces the way it moves.
-- The cat comes in two sizes, 3 rows tall (the default) and 4, and in four colours: orange (the default), black, grey and white. A colour is another palette over the same art. `-size` picks the size.
+- The cat comes in two sizes, 3 rows tall (the default) and 4, and in four colours: orange (the default), black, grey and white. A colour is another palette over the same art. The config file picks both; `-size` picks the size for one run.
 - The heart over a petted cat is one character, `♥`, in the pink of its nose, on the terminal's own background.
 - Terminal.app is not supported. littlepaws runs there, and glonk draws the pets in whole cells, but nothing is checked or fixed for it.
 - `littlepaws -poses` prints every frame of every colour and size, under its name.
+
+## Config
+
+- littlepaws reads one file, once, at start, and never writes it: `$XDG_CONFIG_HOME/littlepaws/config.toml`, or `~/.config/littlepaws/config.toml` when that variable is not set to an absolute path. The README lists its keys.
+- The file is a small, strict part of TOML, read by hand, so any TOML reader can read the same file: comments, `key = value` lines whose value is a quoted string with no `\` in it or a whole number, and `[[pet]]` tables.
+- `[[pet]]` is a list, so a second pet later is a second table. For now one is taken.
+- A flag wins over the file.
+- A bad file never stops the shell. A file that cannot be read this way, or that holds a key or a value littlepaws does not know, changes nothing: littlepaws says so in one line at start, and again when it leaves, and runs with the defaults.
+- Pets and colours ship in this repo. The file picks among them and cannot add one.
 
 ## Extension points
 
@@ -153,7 +162,7 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 | `skin.Skin`: the size of its frames, its feet, and its frames by pose, facing either way. A palette per skin, so another palette is a colour variant. Frames are pixels; the renderer makes cells. | More pets and colours, shipped in this repo |
 | `pet.Think` is a pure step: the mind, the pet, the terrain, `pet.Senses` and the elapsed time in; the mind (pose, frame, facing) and the moved pet out. | New behaviours, moods and reactions |
 | Pets are a list of plain data, never a singleton. Physics is a pure step that takes the pet, the terrain, the boxes other pets hold and the elapsed time. | More than one pet |
-| Flags and the environment are read in `main.go`. No other package reads them, or any file but the pseudo-terminal's. | A config file |
+| Flags, the environment and the config file are read in `main.go`. No other package reads them, or any file but the pseudo-terminal's: `internal/config` is handed the file's bytes. | New settings |
 | `control.Command` values arrive on one channel in the pets' loop, from a signal (`shoo`) and from the hotkey. | Commands from a socket |
 | The relay's input direction is its own goroutine, and every key passes through `internal/input`. | Mouse play |
 

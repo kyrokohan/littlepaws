@@ -2,15 +2,18 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
+	"github.com/kyrokohan/littlepaws/internal/config"
 	"github.com/kyrokohan/littlepaws/internal/control"
 	"github.com/kyrokohan/littlepaws/internal/input"
 	"github.com/kyrokohan/littlepaws/internal/overlay"
@@ -32,11 +36,113 @@ import (
 // envPID names the running littlepaws in its shell's environment, so a second one refuses.
 const envPID = "LITTLEPAWS_PID"
 
-// colors name the cat's coats, as -poses shows them. Orange is the default.
+// colors name the cat's coats, as the config file and -poses do. Orange is the default.
 var colors = [skin.NumCoats]string{skin.Orange: "orange", skin.Black: "black", skin.Grey: "grey", skin.White: "white"}
 
 // sizes are how many rows tall -size may make the cat, the default first: skin.Cats' order.
 var sizes = [2]int{3, 4}
+
+// maxConfig is the most a config file may hold. Anything larger is not one.
+const maxConfig = 64 << 10
+
+// choice is the pet the config file and the flags pick.
+type choice struct {
+	coat skin.Coat
+	rows int
+}
+
+// configPath is $XDG_CONFIG_HOME/littlepaws/config.toml when that is an absolute path, else
+// ~/.config/littlepaws/config.toml; "" when neither can be known.
+func configPath() string {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
+		return filepath.Join(dir, "littlepaws", "config.toml")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".config", "littlepaws", "config.toml")
+	}
+	return ""
+}
+
+// loadConfig reads the config file at path. No file is no warning; a file that cannot be read,
+// or that the reader refuses, is a warning and the empty File, so the defaults hold.
+func loadConfig(path string) (f config.File, warn string) {
+	if path == "" {
+		return config.File{}, ""
+	}
+	bad := func(why string) (config.File, string) {
+		return config.File{}, fmt.Sprintf("%s: %s; using the defaults", path, why)
+	}
+	// Stat first: opening a FIFO would wait for a writer, and the shell with it.
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return config.File{}, ""
+	case err != nil:
+		return bad("cannot be read")
+	case !info.Mode().IsRegular():
+		return bad("is not a regular file")
+	case info.Size() > maxConfig:
+		return bad("is over 64 KB")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > maxConfig {
+		return bad("cannot be read")
+	}
+	defer func() {
+		if recover() != nil {
+			f, warn = bad("cannot be read: littlepaws failed reading it")
+		}
+	}()
+	if f, err = config.Parse(b); err != nil {
+		return bad(err.Error())
+	}
+	return f, ""
+}
+
+// choose picks the pet the config file names: every default, and an error naming the first
+// fault, if a value is not one littlepaws knows. rows, when not 0, is a -size flag, which wins.
+func choose(f config.File, rows int) (choice, error) {
+	c, err := chooseFile(f)
+	if err != nil {
+		c = choice{skin.Orange, sizes[0]}
+	}
+	if rows != 0 {
+		c.rows = rows
+	}
+	return c, err
+}
+
+// chooseFile reads the file's one pet, as choose does, with no flag.
+func chooseFile(f config.File) (choice, error) {
+	c := choice{skin.Orange, sizes[0]}
+	if len(f.Pets) > 1 {
+		return c, errors.New("one [[pet]] for now")
+	}
+	if len(f.Pets) == 0 {
+		return c, nil
+	}
+	p := f.Pets[0]
+	if p.Kind != "" && p.Kind != "cat" {
+		return c, fmt.Errorf("kind %.24q is not cat", p.Kind)
+	}
+	if p.Color != "" {
+		i := slices.Index(colors[:], p.Color)
+		if p.Color == "gray" {
+			i = int(skin.Grey)
+		}
+		if i < 0 {
+			return c, fmt.Errorf("color %.24q is not orange, black, grey or white", p.Color)
+		}
+		c.coat = skin.Coat(i)
+	}
+	if p.Size != 0 {
+		if !slices.Contains(sizes[:], p.Size) {
+			return c, fmt.Errorf("size %d is not 3 or 4", p.Size)
+		}
+		c.rows = p.Size
+	}
+	return c, nil
+}
 
 // catSkin is the cat of coat c, rows tall; nil for a size that does not ship.
 func catSkin(c skin.Coat, rows int) *skin.Skin {
@@ -70,7 +176,7 @@ func run() int {
 	debugGrid := flag.String("debug-grid", "", "on SIGUSR1, write what the shadow screen sees (no characters) to `file`")
 	bare := flag.Bool("bare", false, "relay only, with no shadow screen and no pets: the baseline for timing")
 	poses := flag.Bool("poses", false, "print every frame of every pet, and leave")
-	size := flag.Int("size", 3, "how many rows tall the cat is: 3 or 4")
+	size := flag.Int("size", sizes[0], "how many rows tall the cat is: 3 or 4, whatever the config file says")
 	showVersion := flag.Bool("version", false, "print the version, and leave")
 	flag.Parse()
 	if *showVersion {
@@ -87,8 +193,13 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "littlepaws: unknown command %q; the one command is shoo\n", args[0])
 		return 2
 	}
-	cat := catSkin(skin.Orange, *size)
-	if cat == nil {
+	sized, badSize := 0, false // -size, when given: it wins over the config file
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "size" {
+			sized, badSize = *size, catSkin(skin.Orange, *size) == nil
+		}
+	})
+	if badSize {
 		fmt.Fprintln(os.Stderr, "littlepaws: -size is 3 or 4")
 		return 2
 	}
@@ -115,6 +226,18 @@ func run() int {
 	if *bare {
 		return exit(relay.Run(os.Stdin, os.Stdout, cmd, nil, nil, nil))
 	}
+
+	// Said at start, where it scrolls away with the old screen, and again on leaving.
+	path := configPath()
+	file, warn := loadConfig(path)
+	pick, err := choose(file, sized)
+	if err != nil {
+		warn = fmt.Sprintf("%s: %v; using the defaults", path, err)
+	}
+	if warn != "" {
+		fmt.Fprintln(os.Stderr, "littlepaws:", warn)
+	}
+	cat := catSkin(pick.coat, pick.rows)
 
 	shadow := screen.New(cols, rows)
 	defer shadow.Close()
@@ -143,6 +266,9 @@ func run() int {
 	// Printed with the terminal restored; the status stays the shell's.
 	if fault := ov.Close(); fault != nil {
 		fmt.Fprintln(os.Stderr, "littlepaws:", fault)
+	}
+	if warn != "" {
+		fmt.Fprintln(os.Stderr, "littlepaws:", warn)
 	}
 	return exit(status, err)
 }
