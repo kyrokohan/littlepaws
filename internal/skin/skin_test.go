@@ -22,7 +22,7 @@ type named struct {
 }
 
 // coatNames name the coats in the tests' messages.
-var coatNames = [NumCoats]string{"orange", "black", "grey", "white"}
+var coatNames = [NumCoats]string{"orange", "black", "grey", "white", "calico"}
 
 // skins are the skins that ship: every coat, 3 rows tall and 4.
 var skins = func() (all []named) {
@@ -140,8 +140,8 @@ func TestMirror(t *testing.T) {
 	}
 }
 
-// Every coat is orange's art with each colour swapped for the coat's, the nose kept pink, and eyes
-// that show against the coat.
+// Every solid coat is orange's art with each colour swapped for the coat's, every coat keeps the
+// nose pink, and eyes show against the coat.
 func TestCoats(t *testing.T) {
 	for c := range NumCoats {
 		pal := coats[c]
@@ -161,6 +161,9 @@ func TestCoats(t *testing.T) {
 		}
 		if pal['k'] == pal['o'] || pal['d'] == pal['o'] {
 			t.Errorf("%s: eyes or closed eyes are the coat's colour", coatNames[c])
+		}
+		if c == Calico {
+			continue // its patches are other colours, held by TestCalico
 		}
 		for size := range 2 {
 			orange, coat := Cats[Orange][size], Cats[c][size]
@@ -186,6 +189,28 @@ func TestCoats(t *testing.T) {
 	}
 }
 
+// The calico's coat, patches and stripes are five colours, and every frame shows its orange and
+// black patches, so it reads as a calico in every pose.
+func TestCalico(t *testing.T) {
+	pal := coats[Calico]
+	seen := map[uint8]bool{}
+	for _, l := range "oabgd" {
+		if seen[pal[l]] {
+			t.Errorf("letter %q is colour %d, as another of the five is", l, pal[l])
+		}
+		seen[pal[l]] = true
+	}
+	for size, art := range [2][NumPoses][]string{catArt, cat4Art} {
+		for p, frames := range art {
+			for i, a := range frames {
+				if !strings.Contains(a, "a") || !strings.Contains(a, "b") {
+					t.Errorf("size %d, %v %d: no orange or no black patch", size+3, Pose(p), i+1)
+				}
+			}
+		}
+	}
+}
+
 func TestFrameWraps(t *testing.T) {
 	if Cat.Frame(Walk, 2, false) != Cat.Frame(Walk, 0, false) || Cat.Frame(Walk, -1, false) != Cat.Frame(Walk, 1, false) {
 		t.Error("walk's frame index does not wrap")
@@ -199,11 +224,11 @@ func TestFrameWraps(t *testing.T) {
 // Every frame, as glonk composes it into half blocks and pixel by pixel in its palette's letters,
 // against testdata/frames.golden. The half blocks alone miss a colour change inside a cell.
 func TestGolden(t *testing.T) {
+	// The calico's patches are orange's coat too, so they print as 'o' and the golden file holds
+	// the shapes alone.
 	letter := map[engine.Color]byte{}
-	for c, n := range coats[Orange] {
-		if n != 0 {
-			letter[engine.Palette(n)] = byte(c)
-		}
+	for _, l := range []byte("odwkp") {
+		letter[engine.Palette(coats[Orange][l])] = l
 	}
 	var b strings.Builder
 	// Orange alone: the other coats are held by TestCoats, as the same art in other colours.
