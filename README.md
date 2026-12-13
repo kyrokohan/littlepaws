@@ -48,14 +48,40 @@ Any other key goes to the program after the `Ctrl-]`, both unchanged.
 
 `littlepaws shoo`, run inside littlepaws, hides or shows the cat as `Ctrl-]` `s` does.
 
+To use another key, or none, see [Config](#config).
+
 ## Flags
 
 | Flag | Does |
 |---|---|
-| `-size 4` | A bigger cat, 4 rows tall. The default is 3 |
+| `-size 4` | A bigger cat, 4 rows tall, whatever the config file says. The default is 3 |
 | `-bare` | Copies bytes through and nothing else: no cat, no badge, no hotkey, no copy of the screen |
-| `-poses` | Prints every frame of the cat, and leaves |
+| `-poses` | Prints every frame of every colour and size, and leaves |
 | `-version` | Prints the version, and leaves |
+
+## Config
+
+littlepaws reads `~/.config/littlepaws/config.toml` once, when it starts (or `$XDG_CONFIG_HOME/littlepaws/config.toml`, if you set that). With no file you get the orange cat, 3 rows tall, and `Ctrl-]`.
+
+```toml
+hotkey = "ctrl-]"
+
+[[pet]]
+kind = "cat"
+color = "black"
+size = 4
+```
+
+| Key | Values | Default |
+|---|---|---|
+| `hotkey` | `"ctrl-]"`, `"ctrl-a"` to `"ctrl-z"`, or `"none"` for no hotkey. Not `h`, `i`, `j` or `m`, which are Backspace, Tab and Enter to a terminal | `"ctrl-]"` |
+| `kind` | `"cat"` | `"cat"` |
+| `color` | `"orange"`, `"black"`, `"grey"`, `"white"`, `"calico"` | `"orange"` |
+| `size` | `3` or `4` | `3` |
+
+`hotkey` goes above `[[pet]]`, the other three under it. `littlepaws -poses` shows every colour.
+
+If the file has a mistake, littlepaws says so in one line when it starts and again when it leaves, and runs with the defaults.
 
 ## The `lp` badge
 
@@ -89,7 +115,6 @@ The full list, and the rules littlepaws draws by, are in [docs/DESIGN.md](docs/D
 | Held in memory | At most an unfinished cursor answer, for milliseconds, and the hotkey's own bytes until the next key | The two screens a terminal holds, the main one and a full-screen program's, and no scrollback of either. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet or the badge covers, until it is put back. These buffers are reused, not wiped. The emulator library also keeps the address of the last link printed, and up to 4,096 distinct non-ASCII characters it has seen. |
 | Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests, the hotkey, and an `s` or `p` after it | To your terminal, unchanged. The shadow's text for a cell a pet or the badge covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. When it leaves it writes a fixed reset of the style, the cursor and the screen, which holds no text. |
 | Stored, logged or sent | Never | Never. littlepaws has no network code. |
-
 
 The rule it names, and the tests that hold this line, are in [docs/DESIGN.md](docs/DESIGN.md#what-littlepaws-reads).
 
