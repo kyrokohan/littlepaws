@@ -543,3 +543,80 @@ func TestLoafEnds(t *testing.T) {
 		t.Errorf("a loafing pet whose ground went shows %v, want Startled", mi.Pose)
 	}
 }
+
+// A change after quietTime with no key and no change makes a resting pet stand and face the
+// cursor, and it chooses again lookTime later. Sooner, or soon after a key, it does nothing.
+func TestCurious(t *testing.T) {
+	// quietFor thinks for secs seconds of ticks, with a key in second keyAt if it is not 0.
+	quietFor := func(secs, keyAt int) (Mind, Pet, Terrain) {
+		t.Helper()
+		mi, p, tr := napping(t)
+		for i := 1; i <= secs*12; i++ {
+			s := Senses{}
+			if i == keyAt*12 {
+				s.Keys = 1 // the cursor is on row 0, far from the pet: it does not step away
+			}
+			mi, p = Think(mi, p, tr, nil, s, tick)
+		}
+		return mi, p, tr
+	}
+	for _, cursor := range []int{0, 15} {
+		mi, p, tr := quietFor(20, 0)
+		if mi.Pose != skin.Sleep {
+			t.Fatalf("not loafing after 20 s: %v", mi.Pose)
+		}
+		tr.CursorX = cursor
+		mi, p = Think(mi, p, tr, nil, Senses{Changed: true}, tick)
+		if mi.Pose != skin.Idle || mi.Left != (cursor == 0) {
+			t.Errorf("cursor at %d, a change after 20 s quiet: %v facing left %t, want it standing, facing the cursor", cursor, mi.Pose, mi.Left)
+		}
+		for at := tick; at < lookTime; at += tick {
+			if mi, p = Think(mi, p, tr, nil, Senses{}, tick); mi.act != resting || mi.Pose != skin.Idle {
+				t.Fatalf("%v into its look it shows %v", at, mi.Pose)
+			}
+		}
+		if mi, _ = Think(mi, p, tr, nil, Senses{}, tick); mi.act == resting {
+			t.Errorf("cursor at %d: still resting %v after it looked", cursor, lookTime)
+		}
+	}
+	for _, tc := range []struct {
+		name         string
+		quiet, keyAt int
+	}{
+		{"a change after 5 s quiet", 5, 0},
+		{"a change 5 s after a key", 20, 15},
+	} {
+		mi, p, tr := quietFor(tc.quiet, tc.keyAt)
+		tr.CursorX = 0
+		if got, _ := Think(mi, p, tr, nil, Senses{Changed: true}, tick); got.Pose != mi.Pose || got.Left != mi.Left {
+			t.Errorf("%s: %v facing left %t, was %v facing left %t", tc.name, got.Pose, got.Left, mi.Pose, mi.Left)
+		}
+	}
+}
+
+// After sleepyAfter with no key and no change, a pet stops choosing: once it loafs it stays where
+// it is, its rest renewed, for as long as it is quiet, and a change wakes it.
+func TestSleepy(t *testing.T) {
+	mi, p, tr := napping(t)
+	for at := tick; at <= 210*time.Second; at += tick {
+		mi, p = Think(mi, p, tr, nil, Senses{}, tick)
+	}
+	if mi.Pose != skin.Sleep || mi.act != resting {
+		t.Fatalf("after 210 s quiet it shows %v, want it loafing", mi.Pose)
+	}
+	held, pose := p, mi.Pose
+	// As the loop steps it: asleep for as long as Rest says.
+	for at := time.Duration(0); at < 5*time.Minute; {
+		dt := max(mi.Rest(), tick)
+		at += dt
+		if mi, p = Think(mi, p, tr, nil, Senses{}, dt); p != held || mi.Pose != pose {
+			t.Fatalf("%v later it is at %d,%d showing %v, was at %d,%d showing %v", at, p.X, p.Y, mi.Pose, held.X, held.Y, pose)
+		}
+	}
+	if mi.Rest() <= 0 {
+		t.Errorf("a sleepy pet's Rest is %v, so the loop would not sleep", mi.Rest())
+	}
+	if mi, _ = Think(mi, p, tr, nil, Senses{Changed: true}, tick); mi.Pose != skin.Idle {
+		t.Errorf("a change woke it to %v, want it standing", mi.Pose)
+	}
+}

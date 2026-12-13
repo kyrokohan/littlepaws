@@ -28,7 +28,6 @@ import (
 	"github.com/kyrokohan/littlepaws/internal/skin"
 )
 
-// look gives pets what -debug-grid shows, cell for cell, with the cursor, and reuses its memory.
 // A release says the version it was built as; any other build says something.
 func TestProgramVersion(t *testing.T) {
 	defer func(v string) { version = v }(version)
@@ -42,6 +41,8 @@ func TestProgramVersion(t *testing.T) {
 	}
 }
 
+// look gives pets what -debug-grid shows, cell for cell, with the cursor, and reuses its memory.
+// It says when a cell's kind or the cursor changed since the last look, and only then.
 func TestLookMatchesTheMask(t *testing.T) {
 	s := screen.New(12, 4)
 	defer s.Close()
@@ -54,7 +55,10 @@ func TestLookMatchesTheMask(t *testing.T) {
 		"\x1b[2J\x1b[H猫x\r\n\r\n\x1b[4;3Hzz",
 	} {
 		s.Write([]byte(out))
-		tr, kinds = look(s, tr, kinds)
+		var changed bool
+		if tr, kinds, changed = look(s, tr, kinds); !changed {
+			t.Errorf("after %q: look saw no change", out)
+		}
 		var mask bytes.Buffer
 		if err := s.WriteMask(&mask); err != nil {
 			t.Fatal(err)
@@ -77,7 +81,25 @@ func TestLookMatchesTheMask(t *testing.T) {
 			}
 		}
 	}
-	if n := testing.AllocsPerRun(10, func() { tr, kinds = look(s, tr, kinds) }); n != 0 {
+	if _, _, changed := look(s, tr, kinds); changed {
+		t.Error("a second look with no output saw a change")
+	}
+	// The cursor alone moves: the cells and the size are as they were.
+	s.Write([]byte("\x1b[1;1H"))
+	if tr, kinds, _ = look(s, tr, kinds); tr.CursorX != 0 || tr.CursorY != 0 {
+		t.Fatalf("cursor at %d,%d after a home", tr.CursorX, tr.CursorY)
+	}
+	s.Write([]byte("\x1b[2;5H"))
+	tr, kinds, changed := look(s, tr, kinds)
+	if !changed {
+		t.Error("a cursor move alone is no change")
+	}
+	// Text alone changes: the cursor goes back where it was.
+	s.Write([]byte("\x1b[3;1Hzz\x1b[2;5H"))
+	if _, _, changed := look(s, tr, kinds); !changed {
+		t.Error("new text with the cursor where it was is no change")
+	}
+	if n := testing.AllocsPerRun(10, func() { tr, kinds, _ = look(s, tr, kinds) }); n != 0 {
 		t.Errorf("look allocates %v times a call", n)
 	}
 }
@@ -387,6 +409,40 @@ func TestIdleWritesNothing(t *testing.T) {
 	}
 	if m := term.settled(t); m != n {
 		t.Errorf("a resting cat wrote %d bytes in 2 s", m-n)
+	}
+}
+
+// After a minute and a half with no key and no change, the cat loafs where it is and writes
+// nothing, however long the loop leaves it.
+func TestSleepyWritesNothing(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "")
+	shadow := screen.New(40, 12)
+	defer shadow.Close()
+	var term lockedBuffer
+	ov := overlay.New(&term, shadow)
+	defer ov.Close()
+	w, err := newPets(ov, shadow, skin.Cat, noKeys, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the loop does: a tick while it moves, else as long as it rests.
+	rest := w.step(pet.Tick)
+	steps := func(d time.Duration) {
+		for at := time.Duration(0); at < d; {
+			dt := max(min(rest, d-at), pet.Tick)
+			rest, at = w.step(dt), at+dt
+			time.Sleep(time.Millisecond)
+		}
+	}
+	steps(100 * time.Second)
+	thinkUntil(t, w, "loafing", func(c critter) bool { return c.mind.Pose == skin.Sleep })
+	n, at := term.settled(t), w.all[0].body
+	steps(5 * time.Minute)
+	if c := w.all[0]; c.body != at || c.mind.Pose != skin.Sleep {
+		t.Errorf("5 minutes later it is at %d,%d showing %v, was loafing at %d,%d", c.body.X, c.body.Y, c.mind.Pose, at.X, at.Y)
+	}
+	if m := term.settled(t); m != n {
+		t.Errorf("a sleepy cat wrote %d bytes in 5 minutes", m-n)
 	}
 }
 

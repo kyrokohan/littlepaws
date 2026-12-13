@@ -404,9 +404,10 @@ func loop(step func(dt time.Duration) time.Duration, hide, stroke func(), nudge 
 // step lets dt pass for every pet and shows them as they are now. It returns how long they will
 // all stay as they are, 0 while one moves.
 func (w *pets) step(dt time.Duration) time.Duration {
-	w.t, w.kinds = look(w.shadow, w.t, w.kinds)
+	var changed bool
+	w.t, w.kinds, changed = look(w.shadow, w.t, w.kinds)
 	k := w.keys()
-	s := pet.Senses{Keys: int(k - w.seen)}
+	s := pet.Senses{Keys: int(k - w.seen), Changed: changed}
 	w.seen = k
 	rest := time.Duration(math.MaxInt64)
 	// The badge goes first, so a pet passing over it is drawn in front.
@@ -485,7 +486,7 @@ func badgeCells(dst []overlay.Cell, t pet.Terrain, hidden bool) []overlay.Cell {
 
 // hide takes the pets off the screen, putting back what they covered, and shows the badge grey.
 func (w *pets) hide() {
-	w.t, w.kinds = look(w.shadow, w.t, w.kinds)
+	w.t, w.kinds, _ = look(w.shadow, w.t, w.kinds)
 	w.cells = badgeCells(w.cells[:0], w.t, true)
 	w.ov.Show(w.cells)
 }
@@ -551,25 +552,30 @@ func isLittlepaws(pid int) bool {
 	return err == nil && filepath.Base(strings.TrimSpace(string(out))) == filepath.Base(self)
 }
 
-// look copies what the shadow shows into t, as pets see it, reusing t's and kinds' memory.
-func look(s *screen.Screen, t pet.Terrain, kinds []screen.Kind) (pet.Terrain, []screen.Kind) {
+// look copies what the shadow shows into t, as pets see it, reusing t's and kinds' memory, and
+// reports whether a cell's kind, the cursor or the size differs from t's.
+func look(s *screen.Screen, t pet.Terrain, kinds []screen.Kind) (pet.Terrain, []screen.Kind, bool) {
+	old, cols, x, y := t.Cells, t.Cols, t.CursorX, t.CursorY
 	kinds, t.Cols, t.CursorX, t.CursorY = s.Kinds(kinds[:0])
+	changed := len(kinds) != len(old) || t.Cols != cols || t.CursorX != x || t.CursorY != y
 	t.Rows = 0
 	if t.Cols > 0 {
 		t.Rows = len(kinds) / t.Cols
 	}
 	t.Cells = t.Cells[:0]
-	for _, k := range kinds {
+	for i, k := range kinds {
+		c := pet.Blank
 		switch k {
 		case screen.Text:
-			t.Cells = append(t.Cells, pet.Text)
+			c = pet.Text
 		case screen.Unsure:
-			t.Cells = append(t.Cells, pet.Unsure)
-		default:
-			t.Cells = append(t.Cells, pet.Blank)
+			c = pet.Unsure
 		}
+		// old shares t.Cells' memory: cell i is read before the append below writes it.
+		changed = changed || old[i] != c
+		t.Cells = append(t.Cells, c)
 	}
-	return t, kinds
+	return t, kinds, changed
 }
 
 // petCells appends the cells of frame drawn for p, through fb, a scratch buffer p.W wide and
