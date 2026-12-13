@@ -90,6 +90,10 @@ Each pet has a mind, stepped with the time gone by and what it senses: the terra
   - the hotkey again sends one to the program;
   - any other key goes to the program after the hotkey, both unchanged.
 - The hotkey is known in three encodings: the plain byte, and the two a terminal sends when a program asks for fuller key reports (for `Ctrl-]`, `CSI 93 ; 5 u` and `CSI 27 ; 5 ; 93 ~`).
+- A shell can mark where a command starts and where it ends, with its exit status (`OSC 133 ; C` and `OSC 133 ; D ; status`). `eval "$(littlepaws init zsh)"` in `~/.zshrc` makes zsh send both, inside littlepaws only. The pet reacts to a marked command:
+  - one that fails, with a status other than 0, makes a pet on the ground flinch: startled, in place, for a moment;
+  - one that ran five seconds or more and ends with 0 makes a resting pet hop.
+- `react = false` in the config file turns reactions off.
 
 Known limits:
 - A pet with no spot off the cursor's row and no room to walk stays where it is.
@@ -99,6 +103,10 @@ Known limits:
 - A program can ask the terminal for other key encodings, with lock keys or key releases. There the hotkey is not recognised and goes to the program; `littlepaws shoo` still works.
 - One press of the hotkey reaches a program only with the next key. Press it twice.
 - `Ctrl` with `h`, `i`, `j` or `m` cannot be the hotkey: a terminal sends the same bytes for Backspace, Tab and Enter.
+- The marks go on to the terminal unchanged, like every byte. In Ghostty these two leave Cmd+K as it is (rule 8). The prompt marks, `A` and `B`, would change it: at a marked prompt Ghostty clears the whole screen itself and sends Ctrl-L to the shell. littlepaws never sends them, and that path is not tested.
+- No marks, no command reactions: a shell without the line, a shell on another host, and a shell inside tmux, which keeps the marks.
+- An interrupted command ends with status 130, a failure to the pet. Leaving a program you sat in for a while, such as an editor, is a long command ending.
+- What happens while the pets are hidden is not reacted to.
 
 ## The badge
 
@@ -123,6 +131,7 @@ Known limits:
 - When the shell exits, or littlepaws gets SIGHUP or SIGTERM and hangs up on the shell, it puts the pets back, ends a synchronized update left open, leaves the alternate screen if a program left it on, resets the style, shows the cursor, and then gives the terminal its settings back. It leaves with the shell's exit status.
 - If littlepaws' own code fails, it stops drawing and the shell runs on, as under `-bare`. The pets are put back where they still can be. The error is printed when the shell exits.
 - `ssh host` inside littlepaws needs nothing on the host.
+- `littlepaws init zsh` prints the lines that mark commands, and leaves. They do nothing in a shell that is not inside littlepaws.
 
 Known limits:
 - A tmux server keeps the `LITTLEPAWS_PID` it was started with. A pane that names a littlepaws still running elsewhere is refused, and `shoo` there reaches that one. `set -ga update-environment LITTLEPAWS_PID` in `tmux.conf` gives new panes the name from the terminal tmux was last attached from.
@@ -150,7 +159,7 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 ## Config
 
 - littlepaws reads one file, once, at start, and never writes it: `$XDG_CONFIG_HOME/littlepaws/config.toml`, or `~/.config/littlepaws/config.toml` when that variable is not set to an absolute path. The README lists its keys.
-- The file is a small, strict part of TOML, read by hand, so any TOML reader can read the same file: comments, `key = value` lines whose value is a quoted string with no `\` in it or a whole number, and `[[pet]]` tables.
+- The file is a small, strict part of TOML, read by hand, so any TOML reader can read the same file: comments, `key = value` lines whose value is a quoted string with no `\` in it, a whole number, or `true` or `false`, and `[[pet]]` tables.
 - `[[pet]]` is a list, so a second pet later is a second table. For now one is taken.
 - A flag wins over the file.
 - A bad file never stops the shell. A file that cannot be read this way, or that holds a key or a value littlepaws does not know, changes nothing: littlepaws says so in one line at start, and again when it leaves, and runs with the defaults.
@@ -176,9 +185,9 @@ Time is passed in, never read, so the whole pipeline replays from recorded sessi
 | | Keys you type | What programs print |
 |---|---|---|
 | Read as content | Never | The cells under a pet or the badge are copied, so they can be put back. Nothing else |
-| Recognised by shape | While a cursor position answer is awaited, input is searched for that answer's shape: littlepaws' own is taken out, a program's own is passed on. A read that holds the hotkey and nothing else is kept, and the next read is checked for being `s`, `p` or the hotkey again. Nothing else is looked at | Blank, text or unsure, per cell. Where each escape sequence ends, and which of a few modes it sets (rule 6). String sequences (titles, clipboard writes, images) are followed only to find their end: their text is not kept, except a link's address, which the shadow needs to put a link back |
-| Reaches pet code as | How many times keys were passed on since the pet last looked, and the hotkey's two commands, hide and pet. Never which keys | Which cells are blank, text or unsure and where the cursor is. Never text |
-| Held in memory | At most an unfinished cursor answer, for milliseconds, and the hotkey's own bytes until the next key | The two screens a terminal holds, the main one and a full-screen program's, and no scrollback of either. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet or the badge covers, until it is put back. These buffers are reused, not wiped. The emulator library also keeps the address of the last link printed, and up to 4,096 distinct non-ASCII characters it has seen. |
+| Recognised by shape | While a cursor position answer is awaited, input is searched for that answer's shape: littlepaws' own is taken out, a program's own is passed on. A read that holds the hotkey and nothing else is kept, and the next read is checked for being `s`, `p` or the hotkey again. Nothing else is looked at | Blank, text or unsure, per cell. Where each escape sequence ends, and which of a few modes it sets (rule 6). String sequences (titles, clipboard writes, images) are followed only to find their end: their text is not kept, except a link's address, which the shadow needs to put a link back. A command mark (`OSC 133`) is read for two things: whether a command starts or ends, and its exit status |
+| Reaches pet code as | How many times keys were passed on since the pet last looked, and the hotkey's two commands, hide and pet. Never which keys | Which cells are blank, text or unsure and where the cursor is. When a marked command ends, its exit status and how long it ran. Never text |
+| Held in memory | At most an unfinished cursor answer, for milliseconds, and the hotkey's own bytes until the next key | The two screens a terminal holds, the main one and a full-screen program's, and no scrollback of either. Output on its way: up to 1 MB waiting for your terminal, and up to 64 KB waiting for the shadow, for at most one frame once output stops. The put-back bytes for the cells a pet or the badge covers, until it is put back. These buffers are reused, not wiped. For reactions: when the marked command now running started, and the exit status and length of the last one that ended. The emulator library also keeps the address of the last link printed, and up to 4,096 distinct non-ASCII characters it has seen. |
 | Written | To your shell, unchanged, less the answers to littlepaws' own cursor requests, the hotkey, and an `s` or `p` after it | To your terminal, unchanged. The shadow's text for a cell a pet or the badge covered, or was moved onto by the terminal, is written again to your terminal, at that cell, and nowhere else. When it leaves it writes a fixed reset of the style, the cursor and the screen, which holds no text. |
 | Stored, logged or sent | Never | Never. littlepaws has no network code. |
 
@@ -190,5 +199,6 @@ Tests hold this line:
 - The alternate screen keeps no scrollback.
 - A string sequence that is not a link does not reach the emulator.
 - Nothing outside `internal/overlay` calls `AppendRestore`, which turns cells into put-back bytes.
+- With `react = false`, no command reaches a pet.
 - `-debug-grid` writes a mask (blank, text, unsure, cursor), never characters.
 - `internal/pet` and `internal/skin` import neither `screen` nor `overlay`, and none of their types has a string, byte or rune field. A skin's art is constant text in the source, turned into pixels before `main` runs.

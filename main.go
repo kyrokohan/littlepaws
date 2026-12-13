@@ -33,6 +33,20 @@ import (
 	"github.com/kyrokohan/littlepaws/internal/skin"
 )
 
+// zshHook is what littlepaws init zsh prints, for eval in ~/.zshrc: zsh marks where each command
+// starts and ends, with its exit status, inside littlepaws only. Never the prompt marks A and B,
+// which change what Ghostty's Cmd+K does.
+const zshHook = `# littlepaws: marks where each command starts and ends, for the cat's reactions.
+# Only OSC 133 C and D, and only inside littlepaws.
+if [[ -n $LITTLEPAWS_PID ]]; then
+  _littlepaws_preexec() { builtin print -rn -- $'\e]133;C\a' }
+  _littlepaws_precmd() { builtin print -rn -- $'\e]133;D;'$?$'\a' }
+  autoload -Uz add-zsh-hook
+  add-zsh-hook preexec _littlepaws_preexec
+  add-zsh-hook precmd _littlepaws_precmd
+fi
+`
+
 // envPID names the running littlepaws in its shell's environment, so a second one refuses.
 const envPID = "LITTLEPAWS_PID"
 
@@ -45,15 +59,16 @@ var sizes = [2]int{3, 4}
 // maxConfig is the most a config file may hold. Anything larger is not one.
 const maxConfig = 64 << 10
 
-// choice is the pet and the hotkey the config file and the flags pick.
+// choice is the pet, the hotkey and the reactions the config file and the flags pick.
 type choice struct {
-	coat skin.Coat
-	rows int
-	key  byte // the hotkey is Ctrl with it; 0: no hotkey
+	coat  skin.Coat
+	rows  int
+	key   byte // the hotkey is Ctrl with it; 0: no hotkey
+	react bool // the pet reacts to the shell's commands
 }
 
-// defaults are what no config file picks: the orange cat 3 rows tall, and Ctrl-].
-var defaults = choice{skin.Orange, sizes[0], ']'}
+// defaults are what no config file picks: the orange cat 3 rows tall, Ctrl-], and reactions.
+var defaults = choice{skin.Orange, sizes[0], ']', true}
 
 // configPath is $XDG_CONFIG_HOME/littlepaws/config.toml when that is an absolute path, else
 // ~/.config/littlepaws/config.toml; "" when neither can be known.
@@ -128,6 +143,7 @@ func chooseFile(f config.File) (choice, error) {
 		// A terminal sends Ctrl-H, -I, -J and -M as Backspace, Tab and Enter.
 		return c, fmt.Errorf("hotkey %.24q is not ctrl-], ctrl- and a letter but h, i, j or m, or none", f.Hotkey)
 	}
+	c.react = !f.NoReact
 	if len(f.Pets) > 1 {
 		return c, errors.New("one [[pet]] for now")
 	}
@@ -202,8 +218,14 @@ func run() int {
 	switch args := flag.Args(); {
 	case len(args) == 1 && args[0] == "shoo":
 		return shoo()
+	case len(args) == 2 && args[0] == "init" && args[1] == "zsh":
+		fmt.Print(zshHook)
+		return 0
+	case len(args) > 0 && args[0] == "init":
+		fmt.Fprintln(os.Stderr, "littlepaws: init knows only zsh: littlepaws init zsh")
+		return 2
 	case len(args) > 0:
-		fmt.Fprintf(os.Stderr, "littlepaws: unknown command %q; the one command is shoo\n", args[0])
+		fmt.Fprintf(os.Stderr, "littlepaws: unknown command %q; the commands are shoo and init zsh\n", args[0])
 		return 2
 	}
 	sized, badSize := 0, false // -size, when given: it wins over the config file
@@ -267,6 +289,7 @@ func run() int {
 		ov.Close()
 		return exit(0, err)
 	}
+	pets.noReact = !pick.react
 	nudge := make(chan struct{}, 1)
 	ov.Nudge(nudge)
 	go guard(func() { loop(pets.step, pets.hide, pets.stroke, nudge, cmds) }, ov.Fail)
@@ -321,6 +344,8 @@ type pets struct {
 	taken  []pet.Box
 	cells  []overlay.Cell
 	petted bool // stroked since the last step
+	// react = false: no command reaches a pet
+	noReact bool
 }
 
 // critter is one pet: its body and its mind.
@@ -408,6 +433,9 @@ func (w *pets) step(dt time.Duration) time.Duration {
 	w.t, w.kinds, changed = look(w.shadow, w.t, w.kinds)
 	k := w.keys()
 	s := pet.Senses{Keys: int(k - w.seen), Changed: changed}
+	if !w.noReact {
+		s.Status, s.Took, s.Ended = w.ov.Ended()
+	}
 	w.seen = k
 	rest := time.Duration(math.MaxInt64)
 	// The badge goes first, so a pet passing over it is drawn in front.
@@ -486,6 +514,8 @@ func badgeCells(dst []overlay.Cell, t pet.Terrain, hidden bool) []overlay.Cell {
 
 // hide takes the pets off the screen, putting back what they covered, and shows the badge grey.
 func (w *pets) hide() {
+	// A command that ends while the pets are hidden is not reacted to when they come back.
+	w.ov.Ended()
 	w.t, w.kinds, _ = look(w.shadow, w.t, w.kinds)
 	w.cells = badgeCells(w.cells[:0], w.t, true)
 	w.ov.Show(w.cells)

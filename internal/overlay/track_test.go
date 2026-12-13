@@ -203,3 +203,41 @@ func TestTrackerNotesCursorRequests(t *testing.T) {
 		t.Fatalf("took %d, %d left", n, len(tr.asks))
 	}
 }
+
+// The tracker follows a shell's two command marks, OSC 133 C and D, with D's status, however the
+// output is split, and nothing else of OSC 133 or of other strings.
+func TestCommandMarks(t *testing.T) {
+	start, end := mark{}, func(status int) mark { return mark{end: true, status: status} }
+	for _, tc := range []struct {
+		out  string
+		want []mark
+	}{
+		{"\x1b]133;C\x07", []mark{start}},
+		{"\x1b]133;C;cmdline=ls\x07", []mark{start}},
+		{"\x1b]133;D\x07", []mark{end(0)}},
+		{"\x1b]133;D;1\x07", []mark{end(1)}},
+		{"\x1b]133;D;130\x1b\\", []mark{end(130)}},
+		{"\x1b]133;D;0;aid=5\x07", []mark{end(0)}},
+		{"a\x1b]133;C\x07b\x1b]133;D;2\x07c", []mark{start, end(2)}},
+		{"\x1b]133;A\x07\x1b]133;B\x07", nil},
+		{"\x1b]1337;C\x07", nil},
+		{"\x1b]13;C\x07", nil},
+		{"\x1b]133;Cx\x07", nil},
+		{"\x1b]133;Dx\x07", nil},
+		{"\x1b]133;D;12a\x07", nil},
+		{"\x1b]0;133;C\x07", nil},
+		{"\x1b]133;C", nil},         // not ended
+		{"\x1b]133;C\x18\x07", nil}, // aborted
+		{"\x1b[133;C", nil},
+	} {
+		for cut := range len(tc.out) + 1 {
+			tr := newTracker()
+			tr.feed([]byte(tc.out[:cut]))
+			tr.feed([]byte(tc.out[cut:]))
+			if !slices.Equal(tr.marks, tc.want) {
+				t.Errorf("%q cut at %d: marks %v, want %v", tc.out, cut, tr.marks, tc.want)
+				break
+			}
+		}
+	}
+}

@@ -1365,3 +1365,33 @@ func BenchmarkPump(b *testing.B) {
 		})
 	}
 }
+
+// Ended reports the last marked command that ended since it was last called, with its status
+// and how long it ran by the overlay's clock; an end with no start is nothing.
+func TestEnded(t *testing.T) {
+	shadow := screen.New(20, 5)
+	defer shadow.Close()
+	now := time.Unix(1000, 0)
+	o := newOverlay(io.Discard, shadow, func() time.Time { return now })
+	ended := func(want string) {
+		t.Helper()
+		status, took, ok := o.Ended()
+		if got := fmt.Sprint(status, took, ok); got != want {
+			t.Errorf("Ended: %s, want %s", got, want)
+		}
+	}
+	o.Write([]byte("$ \x1b]133;D;0\x07"))
+	ended("0 0s false")
+	o.Write([]byte("sleep 6\r\n\x1b]133;C\x07"))
+	now = now.Add(6 * time.Second)
+	o.Write([]byte("\x1b]133;D;2\x07$ "))
+	ended("2 6s true")
+	ended("0 0s false")
+	// Two between calls: the last.
+	o.Write([]byte("\x1b]133;C\x07x\x1b]133;D;1\x07"))
+	now = now.Add(time.Second)
+	o.Write([]byte("\x1b]133;C\x07"))
+	now = now.Add(2 * time.Second)
+	o.Write([]byte("\x1b]133;D;0\x07\x1b]133;D;5\x07"))
+	ended("0 2s true")
+}

@@ -942,7 +942,7 @@ func TestLoadConfig(t *testing.T) {
 // The file picks the coat and size; a -size flag wins; any fault in it gives every default.
 func TestChoose(t *testing.T) {
 	pet := func(p config.Pet) config.File { return config.File{Pets: []config.Pet{p}} }
-	def := choice{skin.Orange, 3, ']'}
+	def := choice{skin.Orange, 3, ']', true}
 	hot := func(k string) config.File { return config.File{Hotkey: k} }
 	for _, tc := range []struct {
 		name string
@@ -953,14 +953,14 @@ func TestChoose(t *testing.T) {
 	}{
 		{"no file", config.File{}, 0, def, ""},
 		{"an empty table", pet(config.Pet{}), 0, def, ""},
-		{"black and 4", pet(config.Pet{Kind: "cat", Color: "black", Size: 4}), 0, choice{skin.Black, 4, ']'}, ""},
-		{"gray", pet(config.Pet{Color: "gray"}), 0, choice{skin.Grey, 3, ']'}, ""},
-		{"-size 3 over size = 4", pet(config.Pet{Color: "white", Size: 4}), 3, choice{skin.White, 3, ']'}, ""},
-		{"calico", pet(config.Pet{Color: "calico"}), 0, choice{skin.Calico, 3, ']'}, ""},
-		{"-size 4 and no file", config.File{}, 4, choice{skin.Orange, 4, ']'}, ""},
-		{"no hotkey", hot("none"), 0, choice{skin.Orange, 3, 0}, ""},
-		{"ctrl-a", hot("ctrl-a"), 0, choice{skin.Orange, 3, 'a'}, ""},
-		{"Ctrl-Z", hot("Ctrl-Z"), 0, choice{skin.Orange, 3, 'z'}, ""},
+		{"black and 4", pet(config.Pet{Kind: "cat", Color: "black", Size: 4}), 0, choice{skin.Black, 4, ']', true}, ""},
+		{"gray", pet(config.Pet{Color: "gray"}), 0, choice{skin.Grey, 3, ']', true}, ""},
+		{"-size 3 over size = 4", pet(config.Pet{Color: "white", Size: 4}), 3, choice{skin.White, 3, ']', true}, ""},
+		{"calico", pet(config.Pet{Color: "calico"}), 0, choice{skin.Calico, 3, ']', true}, ""},
+		{"-size 4 and no file", config.File{}, 4, choice{skin.Orange, 4, ']', true}, ""},
+		{"no hotkey", hot("none"), 0, choice{skin.Orange, 3, 0, true}, ""},
+		{"ctrl-a", hot("ctrl-a"), 0, choice{skin.Orange, 3, 'a', true}, ""},
+		{"Ctrl-Z", hot("Ctrl-Z"), 0, choice{skin.Orange, 3, 'z', true}, ""},
 		{"ctrl-]", hot("ctrl-]"), 0, def, ""},
 		{"ctrl-m is Enter", hot("ctrl-m"), 0, def, `hotkey "ctrl-m" is not`},
 		{"ctrl-i is Tab", hot("ctrl-i"), 0, def, "hotkey"},
@@ -969,10 +969,12 @@ func TestChoose(t *testing.T) {
 		{"ctrl-ab", hot("ctrl-ab"), 0, def, "hotkey"},
 		{"a bad hotkey and a good pet", config.File{Hotkey: "f1", Pets: []config.Pet{{Color: "black"}}}, 0, def, "hotkey"},
 		{"a bad colour beside a good size", pet(config.Pet{Color: "blue", Size: 4}), 0, def, `color "blue" is not`},
-		{"a bad colour, and -size 4", pet(config.Pet{Color: "blue"}), 4, choice{skin.Orange, 4, ']'}, "color"},
+		{"a bad colour, and -size 4", pet(config.Pet{Color: "blue"}), 4, choice{skin.Orange, 4, ']', true}, "color"},
 		{"a dog", pet(config.Pet{Kind: "dog", Color: "black"}), 0, def, `kind "dog" is not cat`},
 		{"size 5", pet(config.Pet{Color: "black", Size: 5}), 0, def, "size 5 is not 3 or 4"},
 		{"two pets", config.File{Pets: []config.Pet{{Color: "black"}, {Color: "grey"}}}, 0, def, "one [[pet]] for now"},
+		{"react off", config.File{NoReact: true}, 0, choice{skin.Orange, 3, ']', false}, ""},
+		{"react off, and a bad colour", config.File{NoReact: true, Pets: []config.Pet{{Color: "blue"}}}, 0, def, "color"},
 	} {
 		got, err := choose(tc.file, tc.flag)
 		switch {
@@ -1000,5 +1002,70 @@ func TestConfigPath(t *testing.T) {
 		if got := configPath(); got != tc.want {
 			t.Errorf("XDG_CONFIG_HOME %q, HOME %q: %q, want %q", tc.xdg, tc.home, got, tc.want)
 		}
+	}
+}
+
+// The zsh hook sends the two command marks, C and D with the status, and no other OSC 133: the
+// prompt marks A and B would change what Ghostty's Cmd+K does.
+func TestZshHook(t *testing.T) {
+	if n := strings.Count(zshHook, "133;"); n != 2 || !strings.Contains(zshHook, `133;C\a`) || !strings.Contains(zshHook, `133;D;'$?`) {
+		t.Errorf("the hook holds 133; %d times, want twice, as C and as D with the status:\n%s", n, zshHook)
+	}
+}
+
+// Sourced by zsh with LITTLEPAWS_PID set, the hook's functions print C, then D with the status of
+// the command before; without it, the hook defines nothing.
+func TestZshHookRuns(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("no zsh")
+	}
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, envPID+"=") })
+	cmd := exec.Command(zsh, "-f", "-c", zshHook+"_littlepaws_preexec; (exit 3); _littlepaws_precmd")
+	cmd.Env = append(env, envPID+"=1")
+	if out, err := cmd.Output(); err != nil || string(out) != "\x1b]133;C\a\x1b]133;D;3\a" {
+		t.Errorf("inside littlepaws: %q, %v; want C, then D;3", out, err)
+	}
+	cmd = exec.Command(zsh, "-f", "-c", zshHook+"whence -w _littlepaws_preexec _littlepaws_precmd")
+	cmd.Env = env
+	if out, _ := cmd.Output(); string(out) != "_littlepaws_preexec: none\n_littlepaws_precmd: none\n" {
+		t.Errorf("outside littlepaws, the hook defined %q", out)
+	}
+}
+
+// Through the real overlay: a failed command makes a resting cat flinch, unless react = false, or
+// it ended while the pets were hidden.
+func TestReactOff(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		noReact bool
+		hidden  bool
+		want    bool // it flinches
+	}{
+		{"react on", false, false, true},
+		{"react = false", true, false, false},
+		{"hidden", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TERM_PROGRAM", "")
+			shadow := screen.New(40, 12)
+			defer shadow.Close()
+			ov := overlay.New(io.Discard, shadow)
+			defer ov.Close()
+			w, err := newPets(ov, shadow, skin.Cat, noKeys, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.noReact = tc.noReact
+			thinkUntil(t, w, "resting", func(c critter) bool { return c.mind.Rest() > 0 })
+			ov.Write([]byte("\x1b]133;C\x07\x1b]133;D;1\x07"))
+			if tc.hidden {
+				w.hide()
+			}
+			w.step(pet.Tick)
+			if got := w.all[0].mind.Pose == skin.Startled; got != tc.want {
+				t.Errorf("after a failed command it shows %v; flinched %t, want %t", w.all[0].mind.Pose, got, tc.want)
+			}
+		})
 	}
 }

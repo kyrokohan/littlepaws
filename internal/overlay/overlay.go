@@ -53,6 +53,12 @@ type Overlay struct {
 	dead      bool  // littlepaws' own code failed: nothing reads the shadow or the tracker again
 	failure   error // the first such failure, with its stack
 
+	// Commands the shell marked (OSC 133), for the pets' reactions.
+	began  time.Time // when the command now running started; zero when none is
+	ended  bool      // a command ended since Ended was last called
+	status int       // its exit status
+	took   time.Duration
+
 	// Rule 8: where the terminal's cursor is, asked so that a terminal that changed its screen by
 	// itself (Cmd+K) is followed.
 	asked   func(ours bool) // tells the key filter a request is about to reach the terminal; nil: never ask
@@ -145,6 +151,16 @@ func (o *Overlay) pumpLocked(p []byte) {
 	o.askedOnce = false
 	before := o.track.lastGround
 	o.track.feed(p)
+	for _, m := range o.track.marks {
+		switch {
+		case !m.end:
+			o.began = o.lastIn
+		case !o.began.IsZero():
+			// An end with no start before it (the first prompt, an empty line) is nothing.
+			o.ended, o.status, o.took, o.began = true, m.status, o.lastIn.Sub(o.began), time.Time{}
+		}
+	}
+	o.track.marks = o.track.marks[:0]
 	switch {
 	case o.track.ground():
 		o.tailSince = time.Time{}
@@ -183,6 +199,18 @@ func (o *Overlay) failLocked(v any, stack []byte) {
 	o.dead, o.closed = true, true
 	o.room.Broadcast()
 	o.kick()
+}
+
+// Ended reports the last command the shell marked as ended since it was last called: its exit
+// status and how long it ran.
+func (o *Overlay) Ended() (status int, took time.Duration, ok bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.ended {
+		return 0, 0, false
+	}
+	o.ended = false
+	return o.status, o.took, true
 }
 
 // Resize follows a new terminal size. The terminal may have reflowed its text, so pets drawn
