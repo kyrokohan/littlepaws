@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"glonk.dev/engine"
 	"golang.org/x/sys/unix"
 
+	"github.com/kyrokohan/littlepaws/internal/config"
 	"github.com/kyrokohan/littlepaws/internal/control"
 	"github.com/kyrokohan/littlepaws/internal/overlay"
 	"github.com/kyrokohan/littlepaws/internal/pet"
@@ -843,5 +845,92 @@ func TestBadgeReturnsAfterResize(t *testing.T) {
 	}
 	if err := ov.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// No config file is no warning. A file littlepaws cannot use is one line of warning and the empty
+// File, so the defaults hold, and never an end to the start.
+func TestLoadConfig(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	if f, warn := loadConfig(filepath.Join(dir, "none.toml")); warn != "" || f.Pets != nil {
+		t.Errorf("no file: %+v, %q", f, warn)
+	}
+	good := write("good.toml", "[[pet]]\ncolor = \"black\"\n")
+	if f, warn := loadConfig(good); warn != "" || len(f.Pets) != 1 || f.Pets[0].Color != "black" {
+		t.Errorf("a good file: %+v, %q", f, warn)
+	}
+	fifo := filepath.Join(dir, "fifo.toml")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, path, want string }{
+		{"a directory", dir, "is not a regular file"},
+		{"a FIFO", fifo, "is not a regular file"},
+		{"65 KB", write("big.toml", strings.Repeat("#", 65<<10)), "is over 64 KB"},
+		{"a syntax error", write("bad.toml", "[[pet]]\ncolour = \"black\"\n"), `line 2: unknown key "colour"`},
+	} {
+		f, warn := loadConfig(tc.path)
+		if !strings.Contains(warn, tc.want) || !strings.HasSuffix(warn, "; using the defaults") || strings.Contains(warn, "\n") || f.Pets != nil {
+			t.Errorf("%s: %+v, %q, want one line with %q", tc.name, f, warn, tc.want)
+		}
+	}
+}
+
+// The file picks the coat and size; a -size flag wins; any fault in it gives every default.
+func TestChoose(t *testing.T) {
+	pet := func(p config.Pet) config.File { return config.File{Pets: []config.Pet{p}} }
+	def := choice{skin.Orange, 3}
+	for _, tc := range []struct {
+		name string
+		file config.File
+		flag int
+		want choice
+		err  string
+	}{
+		{"no file", config.File{}, 0, def, ""},
+		{"an empty table", pet(config.Pet{}), 0, def, ""},
+		{"black and 4", pet(config.Pet{Kind: "cat", Color: "black", Size: 4}), 0, choice{skin.Black, 4}, ""},
+		{"gray", pet(config.Pet{Color: "gray"}), 0, choice{skin.Grey, 3}, ""},
+		{"-size 3 over size = 4", pet(config.Pet{Color: "white", Size: 4}), 3, choice{skin.White, 3}, ""},
+		{"-size 4 and no file", config.File{}, 4, choice{skin.Orange, 4}, ""},
+		{"a bad colour beside a good size", pet(config.Pet{Color: "blue", Size: 4}), 0, def, `color "blue" is not`},
+		{"a bad colour, and -size 4", pet(config.Pet{Color: "blue"}), 4, choice{skin.Orange, 4}, "color"},
+		{"a dog", pet(config.Pet{Kind: "dog", Color: "black"}), 0, def, `kind "dog" is not cat`},
+		{"size 5", pet(config.Pet{Color: "black", Size: 5}), 0, def, "size 5 is not 3 or 4"},
+		{"two pets", config.File{Pets: []config.Pet{{Color: "black"}, {Color: "grey"}}}, 0, def, "one [[pet]] for now"},
+	} {
+		got, err := choose(tc.file, tc.flag)
+		switch {
+		case got != tc.want:
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		case tc.err == "" && err != nil, tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
+			t.Errorf("%s: error %v, want %q", tc.name, err, tc.err)
+		}
+		if catSkin(got.coat, got.rows) == nil {
+			t.Errorf("%s: %+v is no cat", tc.name, got)
+		}
+	}
+}
+
+// The file is under an absolute $XDG_CONFIG_HOME, else under ~/.config.
+func TestConfigPath(t *testing.T) {
+	for _, tc := range []struct{ xdg, home, want string }{
+		{"/x", "/h", "/x/littlepaws/config.toml"},
+		{"rel", "/h", "/h/.config/littlepaws/config.toml"},
+		{"", "/h", "/h/.config/littlepaws/config.toml"},
+		{"", "", ""},
+	} {
+		t.Setenv("XDG_CONFIG_HOME", tc.xdg)
+		t.Setenv("HOME", tc.home)
+		if got := configPath(); got != tc.want {
+			t.Errorf("XDG_CONFIG_HOME %q, HOME %q: %q, want %q", tc.xdg, tc.home, got, tc.want)
+		}
 	}
 }
