@@ -17,18 +17,18 @@ const nose = 211
 
 // solid is a coat of one colour: the calico's patches, 'a', 'b' and 'g' in the art, are the coat
 // too, so a solid cat shows none.
-func solid(coat, stripes, muzzle, eyes uint8) palette {
-	return palette{'o': coat, 'a': coat, 'b': coat, 'g': coat, 'd': stripes, 'w': muzzle, 'k': eyes, 'p': nose}
+func solid(coat, stripes, closed, muzzle, eyes uint8) palette {
+	return palette{'o': coat, 'a': coat, 'b': coat, 'g': coat, 'd': stripes, 'c': closed, 'w': muzzle, 'k': eyes, 'p': nose}
 }
 
 // coats colour the cat's art: side-on, its head turned to you, its tail up.
 var coats = [NumCoats]palette{
-	//            coat stripes, tail tip, closed eyes; muzzle, paws; eyes
-	Orange: solid(215, 173, 255, 16),
-	Black:  solid(238, 235, 238, 71), // charcoal all over, or it vanishes on a dark theme; green eyes
-	Grey:   solid(248, 240, 255, 16),
-	White:  solid(255, 248, 255, 16),
-	Calico: {'o': 255, 'a': 208, 'b': 238, 'g': 245, 'd': 94, 'w': 255, 'k': 16, 'p': nose},
+	//            coat stripes and tail tip; closed eyes; muzzle and paws; eyes
+	Orange: solid(215, 173, 173, 255, 16),
+	Black:  solid(238, 238, 16, 238, 192), // charcoal, or it vanishes on a dark theme; no markings; light green eyes
+	Grey:   solid(248, 240, 240, 255, 16),
+	White:  solid(255, 248, 248, 255, 16),
+	Calico: {'o': 255, 'a': 208, 'b': 238, 'g': 245, 'd': 94, 'c': 94, 'w': 255, 'k': 16, 'p': nose},
 }
 
 // Cats are the cats by coat, then 3 rows tall (10 columns, its feet the middle 4) and 4 rows tall
@@ -47,7 +47,7 @@ var (
 )
 
 // catArt is the cat 3 rows tall. A line is a half row, so the art looks twice as tall here as on
-// screen. 'o' is the coat; 'a', 'b' and 'g' are where the calico has its patches.
+// screen. 'o' is the coat; 'a', 'b' and 'g' are where the calico has its patches; 'c' is closed eyes.
 var catArt = [NumPoses][]string{
 	Idle: {catIdle},
 	Walk: {catIdle, catStep},
@@ -84,7 +84,7 @@ var catArt = [NumPoses][]string{
 		..........
 		....a...b.
 		..bbaaobb.
-		..gaadodb.
+		..gaacocb.
 		..dgowpwo.`},
 	Startled: {`
 		d....a...b
@@ -159,7 +159,7 @@ var cat4Art = [NumPoses][]string{
 		....a.....b.
 		....aa...bb.
 		..bbaaaobbb.
-		..ggaadodbb.
+		..ggaacocbb.
 		.ddgoowpwob.`},
 	Startled: {`
 		d....a.....b
