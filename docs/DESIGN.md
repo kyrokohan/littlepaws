@@ -139,7 +139,7 @@ A skin is a set of pictures, one for each frame of each pose, all the same size:
 - A frame's bottom edge is the pet's feet. In the air they may be half a row off the grid: the picture then sits one pixel lower and spans one more row.
 - A cell with one pixel of the pet is a half block on the terminal's own background, so that cell loses its character while the pet is there. A cell with no pixel is not drawn, and its text shows.
 - A walking pet shows the walk frame of its column, so its legs follow distance, and it faces the way it moves.
-- The cat comes in two sizes, 3 rows tall (the default) and 4, and in four colours: orange (the default), black, grey and white. A colour is another palette over the same art. The config file picks both; `-size` picks the size for one run.
+- The cat comes in two sizes, 3 rows tall (the default) and 4, and in five colours: orange (the default), black, grey, white and calico. A colour is another palette over the same art: the art marks where the calico's patches go, and the other coats colour those cells as the rest of their coat. The config file picks both; `-size` picks the size for one run.
 - The heart over a petted cat is one character, `♥`, in the pink of its nose, on the terminal's own background.
 - Terminal.app is not supported. littlepaws runs there, and glonk draws the pets in whole cells, but nothing is checked or fixed for it.
 - `littlepaws -poses` prints every frame of every colour and size, under its name.

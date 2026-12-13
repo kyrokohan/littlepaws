@@ -900,6 +900,7 @@ func TestChoose(t *testing.T) {
 		{"black and 4", pet(config.Pet{Kind: "cat", Color: "black", Size: 4}), 0, choice{skin.Black, 4, ']'}, ""},
 		{"gray", pet(config.Pet{Color: "gray"}), 0, choice{skin.Grey, 3, ']'}, ""},
 		{"-size 3 over size = 4", pet(config.Pet{Color: "white", Size: 4}), 3, choice{skin.White, 3, ']'}, ""},
+		{"calico", pet(config.Pet{Color: "calico"}), 0, choice{skin.Calico, 3, ']'}, ""},
 		{"-size 4 and no file", config.File{}, 4, choice{skin.Orange, 4, ']'}, ""},
 		{"no hotkey", hot("none"), 0, choice{skin.Orange, 3, 0}, ""},
 		{"ctrl-a", hot("ctrl-a"), 0, choice{skin.Orange, 3, 'a'}, ""},
