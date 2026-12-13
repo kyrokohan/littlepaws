@@ -28,6 +28,10 @@ const (
 	napMax      = 90 * time.Second
 	purrTime    = 1500 * time.Millisecond // a pet purrs this long when petted
 	startleTime = 5 * Tick                // a pet whose ground goes hangs startled this long
+	quietTime   = 10 * time.Second        // a change after this long with no key and no change makes a resting pet look
+	lookTime    = sitAfter                // and it looks this long before it chooses again
+	sleepyAfter = 90 * time.Second        // after this long quiet, a rest that ends starts again where it is
+	sleepyRest  = 30 * time.Second        // how long each of those rests lasts
 )
 
 // act is what a mind is doing.
@@ -43,8 +47,11 @@ const (
 )
 
 // Senses is what a pet senses besides the terrain: how many times keys went to the shell since
-// its last step, never which keys.
-type Senses struct{ Keys int }
+// its last step, never which keys, and whether the terrain or the cursor changed since then.
+type Senses struct {
+	Keys    int
+	Changed bool
+}
 
 // Mind is what a pet is doing and how it shows it: the pose, frame and facing to draw, and the
 // state behind them. It is a plain value: tests compare minds with ==.
@@ -60,6 +67,7 @@ type Mind struct {
 	calm   time.Duration // how long until typing near it can send it away again
 	rested time.Duration // how long the rest has lasted
 	purr   time.Duration // how long it still purrs
+	quiet  time.Duration // how long since a key or a change
 	rng    rand.PCG
 }
 
@@ -73,6 +81,12 @@ func NewMind(seed uint64) Mind { return Mind{rng: *rand.NewPCG(seed, 0)} }
 func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (Mind, Pet) {
 	m.calm = max(m.calm-dt, 0)
 	m.purr = max(m.purr-dt, 0)
+	// All of dt is quiet up to this step, however long it slept, and this step's senses end it.
+	quiet := m.quiet + dt
+	m.quiet = quiet
+	if s.Keys > 0 || s.Changed {
+		m.quiet = 0
+	}
 	if m.act == startled {
 		if m.left -= dt; m.left > 0 {
 			return m.show(p), p
@@ -92,7 +106,16 @@ func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (M
 		}
 	case resting:
 		m.rested += dt
-		if m.left -= dt; m.left <= 0 {
+		switch m.left -= dt; {
+		case s.Changed && quiet >= quietTime:
+			// Curious: it stands, faces the cursor, and chooses again a little later.
+			m.rested, m.left = 0, lookTime
+			m.Left = t.CursorX < p.X+p.W/2
+		case m.left > 0:
+		case m.quiet >= sleepyAfter:
+			// Sleepy: it stays as it is, and so writes nothing, until a key or a change.
+			m.left = sleepyRest
+		default:
 			m, p = m.choose(p, t, taken)
 		}
 	case crouching:
