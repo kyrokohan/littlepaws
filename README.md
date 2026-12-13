@@ -76,7 +76,7 @@ size = 4
 |---|---|---|
 | `hotkey` | `"ctrl-]"`, `"ctrl-a"` to `"ctrl-z"`, or `"none"` for no hotkey. Not `h`, `i`, `j` or `m`, which are Backspace, Tab and Enter to a terminal | `"ctrl-]"` |
 | `kind` | `"cat"` | `"cat"` |
-| `color` | `"orange"`, `"black"`, `"grey"`, `"white"` | `"orange"` |
+| `color` | `"orange"`, `"black"`, `"grey"`, `"white"`, `"calico"` | `"orange"` |
 | `size` | `3` or `4` | `3` |
 
 `hotkey` goes above `[[pet]]`, the other three under it. `littlepaws -poses` shows every colour.
