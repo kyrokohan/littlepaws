@@ -886,7 +886,8 @@ func TestLoadConfig(t *testing.T) {
 // The file picks the coat and size; a -size flag wins; any fault in it gives every default.
 func TestChoose(t *testing.T) {
 	pet := func(p config.Pet) config.File { return config.File{Pets: []config.Pet{p}} }
-	def := choice{skin.Orange, 3}
+	def := choice{skin.Orange, 3, ']'}
+	hot := func(k string) config.File { return config.File{Hotkey: k} }
 	for _, tc := range []struct {
 		name string
 		file config.File
@@ -896,12 +897,22 @@ func TestChoose(t *testing.T) {
 	}{
 		{"no file", config.File{}, 0, def, ""},
 		{"an empty table", pet(config.Pet{}), 0, def, ""},
-		{"black and 4", pet(config.Pet{Kind: "cat", Color: "black", Size: 4}), 0, choice{skin.Black, 4}, ""},
-		{"gray", pet(config.Pet{Color: "gray"}), 0, choice{skin.Grey, 3}, ""},
-		{"-size 3 over size = 4", pet(config.Pet{Color: "white", Size: 4}), 3, choice{skin.White, 3}, ""},
-		{"-size 4 and no file", config.File{}, 4, choice{skin.Orange, 4}, ""},
+		{"black and 4", pet(config.Pet{Kind: "cat", Color: "black", Size: 4}), 0, choice{skin.Black, 4, ']'}, ""},
+		{"gray", pet(config.Pet{Color: "gray"}), 0, choice{skin.Grey, 3, ']'}, ""},
+		{"-size 3 over size = 4", pet(config.Pet{Color: "white", Size: 4}), 3, choice{skin.White, 3, ']'}, ""},
+		{"-size 4 and no file", config.File{}, 4, choice{skin.Orange, 4, ']'}, ""},
+		{"no hotkey", hot("none"), 0, choice{skin.Orange, 3, 0}, ""},
+		{"ctrl-a", hot("ctrl-a"), 0, choice{skin.Orange, 3, 'a'}, ""},
+		{"Ctrl-Z", hot("Ctrl-Z"), 0, choice{skin.Orange, 3, 'z'}, ""},
+		{"ctrl-]", hot("ctrl-]"), 0, def, ""},
+		{"ctrl-m is Enter", hot("ctrl-m"), 0, def, `hotkey "ctrl-m" is not`},
+		{"ctrl-i is Tab", hot("ctrl-i"), 0, def, "hotkey"},
+		{"alt-x", hot("alt-x"), 0, def, "hotkey"},
+		{"ctrl-1", hot("ctrl-1"), 0, def, "hotkey"},
+		{"ctrl-ab", hot("ctrl-ab"), 0, def, "hotkey"},
+		{"a bad hotkey and a good pet", config.File{Hotkey: "f1", Pets: []config.Pet{{Color: "black"}}}, 0, def, "hotkey"},
 		{"a bad colour beside a good size", pet(config.Pet{Color: "blue", Size: 4}), 0, def, `color "blue" is not`},
-		{"a bad colour, and -size 4", pet(config.Pet{Color: "blue"}), 4, choice{skin.Orange, 4}, "color"},
+		{"a bad colour, and -size 4", pet(config.Pet{Color: "blue"}), 4, choice{skin.Orange, 4, ']'}, "color"},
 		{"a dog", pet(config.Pet{Kind: "dog", Color: "black"}), 0, def, `kind "dog" is not cat`},
 		{"size 5", pet(config.Pet{Color: "black", Size: 5}), 0, def, "size 5 is not 3 or 4"},
 		{"two pets", config.File{Pets: []config.Pet{{Color: "black"}, {Color: "grey"}}}, 0, def, "one [[pet]] for now"},

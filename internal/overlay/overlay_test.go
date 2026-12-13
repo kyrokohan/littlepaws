@@ -86,7 +86,7 @@ func likeShadow(e *cvt.Emulator) *cvt.Emulator {
 
 // listen has frames ask where the cursor is, answered by r.answer through a key filter.
 func (r *rig) listen() {
-	r.keys = input.New(r.ov.CursorAt, nil)
+	r.keys = input.New(r.ov.CursorAt, nil, 0)
 	r.ov.Ask(r.keys.Asked)
 	r.kw = r.keys.To(&r.keyOut)
 }
@@ -1048,7 +1048,7 @@ func TestWriterFailsOpen(t *testing.T) {
 // reach the shell.
 func TestAnswerFailsOpen(t *testing.T) {
 	o := newOverlay(io.Discard, nil, time.Now)
-	keys := input.New(o.CursorAt, nil)
+	keys := input.New(o.CursorAt, nil, 0)
 	o.Ask(keys.Asked)
 	o.open, o.expect = true, expectation{gen: o.gen}
 	keys.Asked(true)

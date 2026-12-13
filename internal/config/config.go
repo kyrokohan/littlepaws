@@ -12,7 +12,8 @@ import (
 
 // File is what a config file says. A key it leaves out is the zero value.
 type File struct {
-	Pets []Pet
+	Hotkey string
+	Pets   []Pet
 }
 
 // Pet is one [[pet]] table.
@@ -30,7 +31,7 @@ type key struct {
 }
 
 // keys are the keys a file may hold, the file's own first, then a pet's.
-var keys = []key{{"kind", true, false}, {"color", true, false}, {"size", true, true}}
+var keys = []key{{"hotkey", false, false}, {"kind", true, false}, {"color", true, false}, {"size", true, true}}
 
 // Keys lists the keys a file may hold, in the order keys has them.
 func Keys() []string {
@@ -77,7 +78,9 @@ func Parse(b []byte) (File, error) {
 		if err != nil {
 			return File{}, fmt.Errorf("line %d: %s %v", n, name, err)
 		}
-		if k.pet {
+		if !k.pet {
+			f.Hotkey = s
+		} else {
 			p := &f.Pets[len(f.Pets)-1]
 			switch name {
 			case "kind":

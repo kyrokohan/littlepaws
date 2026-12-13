@@ -6,6 +6,7 @@ package input
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,8 @@ type Filter struct {
 	out    []byte // what goes on to the child
 	leader []byte // the hotkey's bytes, held until the next key
 
+	leaders [][]byte // the hotkey as a terminal may send it; none: no hotkey
+
 	// The list lock, a leaf: held only to read or change the list.
 	mu      sync.Mutex
 	asked   []request // who asked, in the order the requests reached the terminal
@@ -58,14 +61,19 @@ type request struct {
 }
 
 // New returns a filter that hands our answers to answer, as the cursor's column and row counted
-// from 0, and the hotkey's commands to command; with command nil there is no hotkey. Both are
-// called with the list lock released and the write lock held, so they must not wait.
-func New(answer func(x, y int), command func(control.Command)) *Filter {
-	return newFilter(answer, command, time.Now, func(d time.Duration, f func()) { time.AfterFunc(d, f) })
+// from 0, and the hotkey's commands to command. The hotkey is Ctrl with key, ']' or a lower-case
+// letter; with key 0 or command nil there is no hotkey. answer and command are called with the
+// list lock released and the write lock held, so they must not wait.
+func New(answer func(x, y int), command func(control.Command), key byte) *Filter {
+	return newFilter(answer, command, key, time.Now, func(d time.Duration, f func()) { time.AfterFunc(d, f) })
 }
 
-func newFilter(answer func(x, y int), command func(control.Command), now func() time.Time, after func(time.Duration, func())) *Filter {
-	return &Filter{answer: answer, command: command, now: now, after: after}
+func newFilter(answer func(x, y int), command func(control.Command), key byte, now func() time.Time, after func(time.Duration, func())) *Filter {
+	f := &Filter{answer: answer, command: command, now: now, after: after}
+	if key != 0 && command != nil {
+		f.leaders = leaders(key)
+	}
+	return f
 }
 
 // To sets w, the child's pseudo-terminal, as where the keys go, and returns the filter to write
@@ -93,7 +101,8 @@ func (f *Filter) Asked(ours bool) {
 	f.asked = append(f.asked, request{ours: ours, at: f.now()})
 }
 
-// Write passes keys on to the child, less the answers to our requests.
+// Write passes keys on to the child, less the answers to our requests and the hotkey with its
+// command key.
 func (f *Filter) Write(p []byte) (int, error) {
 	f.wmu.Lock()
 	defer f.wmu.Unlock()
@@ -172,20 +181,23 @@ func (f *Filter) flush(id int) {
 	f.held = f.held[:0]
 }
 
-// The hotkey, Ctrl-], as a terminal sends it: the plain byte, and the two forms a program can ask
-// for with fuller key reports (CSI u, and xterm's modifyOtherKeys).
-var leaders = [...][]byte{{0x1d}, []byte("\x1b[93;5u"), []byte("\x1b[27;5;93~")}
+// leaders are Ctrl with key as a terminal sends it: the plain byte, and the two forms a program can
+// ask for with fuller key reports (CSI u, and xterm's modifyOtherKeys). For Ctrl-], 0x1d,
+// CSI 93;5u and CSI 27;5;93~.
+func leaders(key byte) [][]byte {
+	return [][]byte{{key & 0x1f}, fmt.Appendf(nil, "\x1b[%d;5u", key), fmt.Appendf(nil, "\x1b[27;5;%d~", key)}
+}
 
 // hotkey returns what of out, the keys one read passes on, goes to the child. A read that is the
 // hotkey alone is held; the next read with keys then decides: s or p is a command and neither
 // goes on, the hotkey again sends one, and anything else goes on after the held hotkey.
 func (f *Filter) hotkey(out []byte) []byte {
-	if f.command == nil || len(out) == 0 {
+	if f.leaders == nil || len(out) == 0 {
 		return out
 	}
 	lead := f.leader
 	if lead == nil {
-		if isLeader(out) {
+		if f.isLeader(out) {
 			// out is reused by the next read.
 			f.leader = bytes.Clone(out)
 			return nil
@@ -194,7 +206,7 @@ func (f *Filter) hotkey(out []byte) []byte {
 	}
 	f.leader = nil
 	switch {
-	case isLeader(out):
+	case f.isLeader(out):
 		return lead
 	case len(out) == 1 && out[0] == 's':
 		f.command(control.ToggleHide)
@@ -207,8 +219,8 @@ func (f *Filter) hotkey(out []byte) []byte {
 }
 
 // isLeader reports whether b is the hotkey and nothing else.
-func isLeader(b []byte) bool {
-	for _, l := range leaders {
+func (f *Filter) isLeader(b []byte) bool {
+	for _, l := range f.leaders {
 		if bytes.Equal(b, l) {
 			return true
 		}
