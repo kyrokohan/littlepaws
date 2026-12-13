@@ -45,11 +45,15 @@ var sizes = [2]int{3, 4}
 // maxConfig is the most a config file may hold. Anything larger is not one.
 const maxConfig = 64 << 10
 
-// choice is the pet the config file and the flags pick.
+// choice is the pet and the hotkey the config file and the flags pick.
 type choice struct {
 	coat skin.Coat
 	rows int
+	key  byte // the hotkey is Ctrl with it; 0: no hotkey
 }
+
+// defaults are what no config file picks: the orange cat 3 rows tall, and Ctrl-].
+var defaults = choice{skin.Orange, sizes[0], ']'}
 
 // configPath is $XDG_CONFIG_HOME/littlepaws/config.toml when that is an absolute path, else
 // ~/.config/littlepaws/config.toml; "" when neither can be known.
@@ -104,7 +108,7 @@ func loadConfig(path string) (f config.File, warn string) {
 func choose(f config.File, rows int) (choice, error) {
 	c, err := chooseFile(f)
 	if err != nil {
-		c = choice{skin.Orange, sizes[0]}
+		c = defaults
 	}
 	if rows != 0 {
 		c.rows = rows
@@ -112,9 +116,18 @@ func choose(f config.File, rows int) (choice, error) {
 	return c, err
 }
 
-// chooseFile reads the file's one pet, as choose does, with no flag.
+// chooseFile reads the file's hotkey and one pet, as choose does, with no flag.
 func chooseFile(f config.File) (choice, error) {
-	c := choice{skin.Orange, sizes[0]}
+	c := defaults
+	switch k := strings.ToLower(f.Hotkey); {
+	case k == "none":
+		c.key = 0
+	case len(k) == len("ctrl-]") && strings.HasPrefix(k, "ctrl-") && (k[5] == ']' || 'a' <= k[5] && k[5] <= 'z' && !strings.ContainsRune("hijm", rune(k[5]))):
+		c.key = k[5]
+	case k != "":
+		// A terminal sends Ctrl-H, -I, -J and -M as Backspace, Tab and Enter.
+		return c, fmt.Errorf("hotkey %.24q is not ctrl-], ctrl- and a letter but h, i, j or m, or none", f.Hotkey)
+	}
 	if len(f.Pets) > 1 {
 		return c, errors.New("one [[pet]] for now")
 	}
@@ -248,7 +261,7 @@ func run() int {
 	cmds, send := commands()
 	// The terminal's answers to the overlay's cursor requests come back with the keys, and so
 	// does the hotkey.
-	keys := input.New(ov.CursorAt, send)
+	keys := input.New(ov.CursorAt, send, pick.key)
 	pets, err := newPets(ov, shadow, cat, keys.Keys, uint64(time.Now().UnixNano()))
 	if err != nil {
 		ov.Close()

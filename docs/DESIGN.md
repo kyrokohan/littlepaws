@@ -82,20 +82,20 @@ Each pet has a mind, stepped with the time gone by and what it senses: the terra
 - When you type with the cursor on its rows and a few columns away, it leaves: to a spot off the cursor's row, or along the ground away from the cursor.
 - Pets are stepped 12 times a second while one moves or output arrives.
 - `littlepaws shoo`, run inside littlepaws, hides the pets; run again, it shows them where they were. Hidden, they do not age. It signals the littlepaws named in its environment, after checking that the process is one.
-- `Ctrl-]` is the hotkey, in every program. Pressed alone, it waits for the next key:
+- `Ctrl-]` is the hotkey, in every program. The config file can name another key, `Ctrl` with a letter, or none. Pressed alone, the hotkey waits for the next key:
   - `s` hides the pets, or shows them again where they were, as `littlepaws shoo` does;
   - `p` pets the cat, which shows a heart over its head for a moment;
-  - `Ctrl-]` again sends one `Ctrl-]` to the program;
-  - any other key goes to the program after the `Ctrl-]`, both unchanged.
-- The hotkey is known in three encodings: the plain byte, and the two a terminal sends when a program asks for fuller key reports (`CSI 93 ; 5 u` and `CSI 27 ; 5 ; 93 ~`).
+  - the hotkey again sends one to the program;
+  - any other key goes to the program after the hotkey, both unchanged.
+- The hotkey is known in three encodings: the plain byte, and the two a terminal sends when a program asks for fuller key reports (for `Ctrl-]`, `CSI 93 ; 5 u` and `CSI 27 ; 5 ; 93 ~`).
 
 Known limits:
 - A pet with no spot off the cursor's row and no room to walk stays where it is.
 - `shoo` reaches only the littlepaws named in its environment: not through ssh, or a shell started without that variable.
 - The hotkey counts only when it arrives alone, as a typed key does. Inside a paste, or typed so fast that it arrives with the next key, it goes to the program.
 - A program can ask the terminal for other key encodings, with lock keys or key releases. There the hotkey is not recognised and goes to the program; `littlepaws shoo` still works.
-- One `Ctrl-]` reaches a program only with the next key. Press it twice.
-- The hotkey cannot be changed or turned off yet.
+- One press of the hotkey reaches a program only with the next key. Press it twice.
+- `Ctrl` with `h`, `i`, `j` or `m` cannot be the hotkey: a terminal sends the same bytes for Backspace, Tab and Enter.
 
 ## The badge
 

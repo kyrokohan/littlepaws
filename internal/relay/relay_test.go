@@ -245,7 +245,7 @@ func TestUnreadInputDoesNotStallOutput(t *testing.T) {
 		t.Run(fmt.Sprint("filtered ", filtered), func(t *testing.T) {
 			var keys func(io.Writer) io.Writer
 			if filtered {
-				f := input.New(func(x, y int) {}, nil)
+				f := input.New(func(x, y int) {}, nil, 0)
 				f.Asked(true)
 				keys = f.To
 			}

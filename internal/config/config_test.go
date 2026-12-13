@@ -14,8 +14,9 @@ func TestParse(t *testing.T) {
 		err        string // a part of the error; "" means none
 	}{
 		{"nothing", "", File{}, ""},
-		{"a good file", "# my cat\n\n[[pet]] # the one\nkind = \"cat\"\ncolor = \"black\"   # dark\r\nsize = 4\n",
-			File{Pets: []Pet{{Kind: "cat", Color: "black", Size: 4}}}, ""},
+		{"a good file", "# my cat\nhotkey = \"ctrl-a\"\n\n[[pet]] # the one\nkind = \"cat\"\ncolor = \"black\"   # dark\r\nsize = 4\n",
+			File{Hotkey: "ctrl-a", Pets: []Pet{{Kind: "cat", Color: "black", Size: 4}}}, ""},
+		{"the hotkey in a pet", "[[pet]]\nhotkey = \"none\"\n", File{}, `line 2: unknown key "hotkey"`},
 		{"a # in a string", "[[pet]]\ncolor = \"a#b\" # c\n", File{Pets: []Pet{{Color: "a#b"}}}, ""},
 		{"two tables", "[[pet]]\ncolor = \"black\"\n[[pet]]\ncolor = \"grey\"\n",
 			File{Pets: []Pet{{Color: "black"}, {Color: "grey"}}}, ""},

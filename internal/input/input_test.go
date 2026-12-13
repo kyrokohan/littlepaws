@@ -38,9 +38,12 @@ type harness struct {
 	commands []control.Command
 }
 
-func newHarness() *harness {
+func newHarness() *harness { return newHarnessKey(']') }
+
+// newHarnessKey is newHarness with Ctrl and key as the hotkey.
+func newHarnessKey(key byte) *harness {
 	h := &harness{clk: &clock{t: time.Unix(1_000_000, 0)}}
-	h.Filter = newFilter(func(x, y int) { h.answers = append(h.answers, [2]int{x, y}) }, func(c control.Command) { h.commands = append(h.commands, c) }, h.clk.now, h.clk.after)
+	h.Filter = newFilter(func(x, y int) { h.answers = append(h.answers, [2]int{x, y}) }, func(c control.Command) { h.commands = append(h.commands, c) }, key, h.clk.now, h.clk.after)
 	h.To(&h.out)
 	return h
 }
@@ -144,17 +147,43 @@ func TestHotkey(t *testing.T) {
 			t.Errorf("%s: out %q, commands %v, %d writes; want %q, %v, %d", tc.name, got, h.commands, h.Keys(), tc.out, tc.commands, tc.keys)
 		}
 	}
+
+	// Another key, from the config file: Ctrl-A in each encoding, and Ctrl-] a key like any other.
+	for _, tc := range []struct {
+		name     string
+		reads    []string
+		out      string
+		commands []control.Command
+	}{
+		{"the byte, then s", []string{"\x01", "s"}, "", hide},
+		{"CSI u, then s", []string{"\x1b[97;5u", "s"}, "", hide},
+		{"modifyOtherKeys, then p", []string{"\x1b[27;5;97~", "p"}, "", []control.Command{control.Pet}},
+		{"twice sends one", []string{"\x01", "\x01"}, "\x01", nil},
+		{"Ctrl-] is a key", []string{ctrl, "s"}, ctrl + "s", nil},
+		{"Ctrl-] in CSI u is a key", []string{csiu, "s"}, csiu + "s", nil},
+	} {
+		h := newHarnessKey('a')
+		for _, r := range tc.reads {
+			h.write(r)
+		}
+		if got := h.out.String(); got != tc.out || !slices.Equal(h.commands, tc.commands) {
+			t.Errorf("Ctrl-A, %s: out %q, commands %v; want %q, %v", tc.name, got, h.commands, tc.out, tc.commands)
+		}
+	}
 }
 
-// With no command to hand on, the hotkey is a key like any other.
+// With no command to hand on, or no key, the hotkey is a key like any other.
 func TestNoHotkey(t *testing.T) {
-	var out bytes.Buffer
-	f := New(func(x, y int) {}, nil)
-	f.To(&out)
-	f.Write([]byte("\x1d"))
-	f.Write([]byte("s"))
-	if out.String() != "\x1ds" {
-		t.Errorf("passed on %q", out.String())
+	for _, f := range []*Filter{New(func(x, y int) {}, nil, ']'), New(func(x, y int) {}, func(control.Command) {}, 0)} {
+		var out bytes.Buffer
+		f.To(&out)
+		// NUL too: Ctrl with no key would be Ctrl-@.
+		for _, r := range []string{"\x1d", "s", "\x00", "s"} {
+			f.Write([]byte(r))
+		}
+		if out.String() != "\x1ds\x00s" {
+			t.Errorf("passed on %q", out.String())
+		}
 	}
 }
 
@@ -367,7 +396,7 @@ func FuzzFilter(f *testing.F) {
 			if i < len(cuts) {
 				n = 1 + int(cuts[i]&0x7f)%len(rest)
 			}
-			if isLeader(rest[:n]) {
+			if h.isLeader(rest[:n]) {
 				t.Skip("a read that is the hotkey alone")
 			}
 			chunks = append(chunks, rest[:n])
