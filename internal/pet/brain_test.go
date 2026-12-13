@@ -714,3 +714,38 @@ func TestHops(t *testing.T) {
 		t.Errorf("a pet that could not land where it stands hopped: %v", got.Pose)
 	}
 }
+
+// A listed word in reach makes a resting pet pounce: a crouch, a jump that ends standing on the
+// word's row, its first foot over the word. Out of reach, it only turns to it. It pounces at no
+// other word for pounceGap.
+func TestPounces(t *testing.T) {
+	tr, _ := parse(t, blankMap(30, 16))
+	for c := 15; c < 20; c++ {
+		tr.Cells[12*tr.Cols+c] = Text // the word, on row 12
+	}
+	atRest := func() (Mind, Pet) {
+		mi := NewMind(1)
+		mi.act, mi.left = resting, time.Minute
+		return mi, Pet{X: 18, Y: 32, W: 10, H: 6, FootL: 3, FootR: 7}
+	}
+	word := func(y int) Senses { return Senses{Changed: true, Word: 1, WordX: 15, WordY: y} }
+
+	mi, p := atRest()
+	mi, p = Think(mi, p, tr, nil, word(12), tick)
+	mi, p, poses := untilRest(t, mi, p, tr)
+	if want := []skin.Pose{skin.Land, skin.Jump, skin.Land, skin.Idle}; !slices.Equal(poses, want) || p.X != 12 || p.Y != 24 {
+		t.Errorf("a word in reach: %v, at %d,%d; want %v, at 12,24 on the word", poses, p.X, p.Y, want)
+	}
+	// 5 s on, another word is let be.
+	for i := 0; i < 5*12; i++ {
+		mi, p = Think(mi, p, tr, nil, Senses{}, tick)
+	}
+	if got, _ := Think(mi, p, tr, nil, Senses{Changed: true, Word: 2, WordX: 3, WordY: 15}, tick); got.act != resting {
+		t.Errorf("a second word 5 s after a pounce: %v, want it to rest on", got.Pose)
+	}
+
+	mi, p = atRest()
+	if mi, _ = Think(mi, p, tr, nil, word(3), tick); mi.act != resting || mi.Pose != skin.Idle || !mi.Left {
+		t.Errorf("a word out of reach: %v facing left %t, want it standing where it is, facing the word", mi.Pose, mi.Left)
+	}
+}

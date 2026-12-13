@@ -47,6 +47,12 @@ type Screen struct {
 	link       bool // the OSC being read is a link, whose payload cvt gets
 	scratch    []byte
 	fed        int // bytes written to cvt, for tests
+
+	// For Word: output came since it last compared the rows; how many times each word showed
+	// then; a row's letters.
+	wrote  bool
+	counts [len(words)]int
+	row    []byte
 }
 
 // noAltScrollback gives the alternate screen no scrollback, and reports whether it could. cvt
@@ -123,6 +129,7 @@ func (s *Screen) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pending = append(s.pending, p...)
+	s.wrote = s.wrote || len(p) > 0
 	if len(s.pending) >= s.maxPending {
 		s.syncLocked()
 	}

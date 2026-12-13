@@ -344,7 +344,7 @@ type pets struct {
 	taken  []pet.Box
 	cells  []overlay.Cell
 	petted bool // stroked since the last step
-	// react = false: no command reaches a pet
+	// react = false: no command or word reaches a pet, and no row is compared
 	noReact bool
 }
 
@@ -435,6 +435,7 @@ func (w *pets) step(dt time.Duration) time.Duration {
 	s := pet.Senses{Keys: int(k - w.seen), Changed: changed}
 	if !w.noReact {
 		s.Status, s.Took, s.Ended = w.ov.Ended()
+		s.Word, s.WordX, s.WordY = w.shadow.Word()
 	}
 	w.seen = k
 	rest := time.Duration(math.MaxInt64)
@@ -514,8 +515,12 @@ func badgeCells(dst []overlay.Cell, t pet.Terrain, hidden bool) []overlay.Cell {
 
 // hide takes the pets off the screen, putting back what they covered, and shows the badge grey.
 func (w *pets) hide() {
-	// A command that ends while the pets are hidden is not reacted to when they come back.
+	// A command that ends or a word that shows while the pets are hidden is not reacted to when
+	// they come back.
 	w.ov.Ended()
+	if !w.noReact {
+		w.shadow.Word()
+	}
 	w.t, w.kinds, _ = look(w.shadow, w.t, w.kinds)
 	w.cells = badgeCells(w.cells[:0], w.t, true)
 	w.ov.Show(w.cells)
