@@ -632,3 +632,97 @@ func TestSleepy(t *testing.T) {
 		t.Errorf("a change woke it to %v, want it standing", mi.Pose)
 	}
 }
+
+// A failed command makes a pet on the ground flinch: startled in place, then a crouch as it
+// lands where it was, then a rest. A walk stops. A command that ends well, or a pet in the air,
+// does nothing.
+func TestFlinches(t *testing.T) {
+	failed := Senses{Ended: true, Status: 1, Took: time.Second}
+	mi, p, tr := napping(t)
+	start := p
+	mi, p = Think(mi, p, tr, nil, failed, tick)
+	if mi.Pose != skin.Startled || p != start {
+		t.Fatalf("a failed command: %v at %d,%d, want Startled at %d,%d", mi.Pose, p.X, p.Y, start.X, start.Y)
+	}
+	mi, p, poses := untilRest(t, mi, p, tr)
+	if want := []skin.Pose{skin.Startled, skin.Land, skin.Idle}; !slices.Equal(poses, want) || p.X != start.X || p.Y != start.Y {
+		t.Errorf("then %v, at %d,%d; want %v at %d,%d", poses, p.X, p.Y, want, start.X, start.Y)
+	}
+
+	mi, p, tr = napping(t)
+	mi, p = mi.stroll(p, false, 10)
+	mi, p = Think(mi, p, tr, nil, Senses{}, tick)
+	mi, p = Think(mi, p, tr, nil, failed, tick)
+	if mi.Pose != skin.Startled || p.VX != 0 {
+		t.Fatalf("a failed command while it walks: %v, walking at %v, want Startled and stopped", mi.Pose, p.VX)
+	}
+	x := p.X
+	if _, p, _ = untilRest(t, mi, p, tr); p.X != x {
+		t.Errorf("it slid from column %d to %d after it flinched", x, p.X)
+	}
+
+	mi, p, tr = napping(t)
+	if got, q := Think(mi, p, tr, nil, Senses{Ended: true, Took: time.Second}, tick); got.Pose != mi.Pose || q != p {
+		t.Errorf("a short command that ended well: %v, want %v where it was", got.Pose, mi.Pose)
+	}
+	p.Air = true
+	if got, _ := Think(NewMind(1), p, tr, nil, failed, tick); got.Pose == skin.Startled {
+		t.Error("a pet in the air flinched")
+	}
+}
+
+// A command that ran longTime or more and ended well makes a resting pet hop where it stands: a
+// crouch, a jump, and back on its spot. A shorter one does nothing, nor one under a pet that
+// could not land where it stands.
+func TestHops(t *testing.T) {
+	long := Senses{Ended: true, Took: longTime}
+	mi, p, tr := napping(t)
+	start := p
+	var poses []skin.Pose
+	var rose bool
+	for i := 0; i == 0 || mi.Rest() == 0; i++ {
+		if i == 100 {
+			t.Fatalf("no rest after %d ticks; it showed %v", i, poses)
+		}
+		s := Senses{}
+		if i == 0 {
+			s = long
+		}
+		mi, p = Think(mi, p, tr, nil, s, tick)
+		poses, rose = shown(poses, mi.Pose), rose || p.Y < start.Y
+	}
+	if want := []skin.Pose{skin.Land, skin.Jump, skin.Land, skin.Idle}; !slices.Equal(poses, want) || !rose || p.X != start.X || p.Y != start.Y {
+		t.Errorf("a long command: %v, rose %t, ended at %d,%d; want %v, rising, back at %d,%d", poses, rose, p.X, p.Y, want, start.X, start.Y)
+	}
+
+	mi, p, tr = napping(t)
+	if got, _ := Think(mi, p, tr, nil, Senses{Ended: true, Took: longTime - 100*time.Millisecond}, tick); got.Pose != mi.Pose {
+		t.Errorf("a command of %v: %v, want it to rest on", longTime-100*time.Millisecond, got.Pose)
+	}
+
+	// On text with text above its feet it stays, but could not land there after a hop.
+	_, under := parse(t, m(
+		"................",
+		"..cccccccccc....",
+		"..cccccccccc....",
+		"..cccccccccc....",
+		"..##########....",
+		"................",
+		"................",
+		"................",
+	))
+	stacked, _ := parse(t, m(
+		"................",
+		"................",
+		"................",
+		"..##########....",
+		"..##########....",
+		"................",
+		"................",
+		"................",
+	))
+	mi.act, mi.left = resting, time.Minute
+	if got, _ := Think(mi, under, stacked, nil, long, tick); got.act != resting {
+		t.Errorf("a pet that could not land where it stands hopped: %v", got.Pose)
+	}
+}

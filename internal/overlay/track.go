@@ -26,6 +26,8 @@ type tracker struct {
 
 	semis  int  // semicolons so far in the string sequence being parsed
 	oscURI bool // the string sequence has bytes after its second semicolon: an OSC 8 with a URI
+	mk     markState
+	marks  []mark // the command marks followed since the overlay last took them
 
 	pos        int64   // bytes followed so far
 	cur        int64   // the position just after the byte being parsed, for the handlers
@@ -40,6 +42,69 @@ func newTracker() *tracker {
 	t.p.SetDataSize(2)
 	t.p.SetHandler(ansi.Handler{HandleEsc: t.esc, HandleCsi: t.csi, Execute: t.execute, HandleOsc: t.osc})
 	return t
+}
+
+// mark is a shell's command mark: a command starts (OSC 133 ; C) or ends (OSC 133 ; D), with
+// its exit status when it ends. 0 when the mark gives none.
+type mark struct {
+	end    bool
+	status int
+}
+
+// markState follows the payload of a string sequence, a byte at a time, for the two command
+// marks, keeping nothing of it: how far it matched, and the status so far.
+type markState struct {
+	at     uint8 // 0 to 4: bytes of "133;" matched; then one of the states below
+	status int
+}
+
+// The states of markState.at past "133;".
+const (
+	markNo     uint8 = iota + 5 // not a mark
+	markC                       // a start, so far
+	markD                       // an end with no status, so far
+	markStatus                  // an end, its status's digits so far
+	markOpts                    // a mark whose options follow, which say nothing more
+	markOptsD                   // the same for an end
+)
+
+// step follows one byte of the payload, from 0x20 up.
+func (m *markState) step(c byte) {
+	const prefix = "133;"
+	switch at := m.at; {
+	case at < 4:
+		if c == prefix[at] {
+			m.at++
+		} else {
+			m.at = markNo
+		}
+	case at == 4 && c == 'C':
+		m.at = markC
+	case at == 4 && c == 'D':
+		m.at, m.status = markD, 0
+	case at == markC && c == ';':
+		m.at = markOpts
+	case at == markD && c == ';':
+		m.at = markStatus
+	case at == markStatus && c >= '0' && c <= '9':
+		m.status = min(m.status*10+int(c-'0'), 1<<16)
+	case at == markStatus && c == ';':
+		m.at = markOptsD
+	case at == markOpts, at == markOptsD:
+	default:
+		m.at = markNo
+	}
+}
+
+// done is the mark the payload so far makes, if it ends here.
+func (m markState) done() (mark, bool) {
+	switch m.at {
+	case markC, markOpts:
+		return mark{}, true
+	case markD, markStatus, markOptsD:
+		return mark{end: true, status: m.status}, true
+	}
+	return mark{}, false
 }
 
 // stops are the bytes on the ground that the tracker must see: ESC, SO, SI and all but ASCII.
@@ -69,13 +134,16 @@ func (t *tracker) feed(b []byte) {
 		switch {
 		case state == parser.GroundState:
 			t.lastGround = t.pos + int64(i)
-			t.semis, t.oscURI = 0, false
+			t.semis, t.oscURI, t.mk = 0, false, markState{}
 		case state != parser.OscStringState:
-			t.semis, t.oscURI = 0, false
+			t.semis, t.oscURI, t.mk = 0, false, markState{}
+		case c < 0x20:
 		case c == ';':
 			t.semis++
-		case c >= 0x20 && t.semis >= 2:
-			t.oscURI = true
+			t.mk.step(c)
+		default:
+			t.oscURI = t.oscURI || t.semis >= 2
+			t.mk.step(c)
 		}
 		t.cur = t.pos + int64(i) + 1
 		t.p.Advance(c)
@@ -147,6 +215,11 @@ func (t *tracker) execute(c byte) {
 func (t *tracker) osc(cmd int, _ []byte) {
 	if cmd == 8 {
 		t.link = t.oscURI
+	}
+	// The parser reads the number from the two payload bytes it keeps, so OSC 133 is not told
+	// apart by cmd.
+	if m, ok := t.mk.done(); ok {
+		t.marks = append(t.marks, m)
 	}
 }
 

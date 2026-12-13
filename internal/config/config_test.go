@@ -37,6 +37,13 @@ func TestParse(t *testing.T) {
 		{"a key twice", "[[pet]]\nsize = 3\nsize = 4\n", File{}, "line 3: size is set twice"},
 		{"no value", "[[pet]]\nsize =\n", File{}, "line 2: size needs"},
 		{"no =", "[[pet]]\nsize\n", File{}, "line 2: not a key = value line"},
+		{"react off", "react = false # quiet\n", File{NoReact: true}, ""},
+		{"react on", "react = true\n[[pet]]\n", File{Pets: []Pet{{}}}, ""},
+		{"react quoted", "react = \"false\"\n", File{}, "line 1: react needs true or false"},
+		{"react a number", "react = 1\n", File{}, "line 1: react needs true or false"},
+		{"react capitalised", "react = False\n", File{}, "line 1: react needs true or false"},
+		{"react with text after", "react = falsey\n", File{}, "line 1: react needs true or false"},
+		{"react in a pet", "[[pet]]\nreact = false\n", File{}, `line 2: unknown key "react"`},
 	} {
 		got, err := Parse([]byte(tc.file))
 		switch {
@@ -53,10 +60,7 @@ func TestParse(t *testing.T) {
 // Keys are the keys Parse takes: each one, set alone in its place, parses.
 func TestKeys(t *testing.T) {
 	for _, k := range keys {
-		value := `"x"`
-		if k.num {
-			value = "1"
-		}
+		value := map[valueKind]string{str: `"x"`, num: "1", flag: "false"}[k.kind]
 		file := k.name + " = " + value + "\n"
 		if k.pet {
 			file = "[[pet]]\n" + file

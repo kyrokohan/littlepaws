@@ -32,6 +32,7 @@ const (
 	lookTime    = sitAfter                // and it looks this long before it chooses again
 	sleepyAfter = 90 * time.Second        // after this long quiet, a rest that ends starts again where it is
 	sleepyRest  = 30 * time.Second        // how long each of those rests lasts
+	longTime    = 5 * time.Second         // a command that ran this long and ends well makes a resting pet hop
 )
 
 // act is what a mind is doing.
@@ -47,10 +48,14 @@ const (
 )
 
 // Senses is what a pet senses besides the terrain: how many times keys went to the shell since
-// its last step, never which keys, and whether the terrain or the cursor changed since then.
+// its last step, never which keys, whether the terrain or the cursor changed since then, and
+// whether a command the shell marked ended, with its exit status and how long it ran.
 type Senses struct {
 	Keys    int
 	Changed bool
+	Ended   bool
+	Status  int
+	Took    time.Duration
 }
 
 // Mind is what a pet is doing and how it shows it: the pose, frame and facing to draw, and the
@@ -93,9 +98,11 @@ func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (M
 		}
 		// Physics has it now: it falls, or settles if its ground came back.
 		m.act = inAir
-	} else if !p.Air && m.act != inAir && !t.stays(p, p.X, p.Y) {
-		// Before physics, and with none of this step's time spent, so a step after a long sleep
-		// still shows the startle.
+	} else if !p.Air && m.act != inAir && (s.Ended && s.Status != 0 || !t.stays(p, p.X, p.Y)) {
+		// Its ground went, or a command failed: it flinches in place, and stops any walk, so it
+		// does not slide on when it lands. Before physics, and with none of this step's time
+		// spent, so a step after a long sleep still shows it.
+		p.VX, p.fx = 0, 0
 		m.act, m.left = startled, startleTime
 		return m.show(p), p
 	}
@@ -107,6 +114,9 @@ func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (M
 	case resting:
 		m.rested += dt
 		switch m.left -= dt; {
+		case s.Ended && s.Took >= longTime && t.lands(p, p.X, p.Y):
+			// A long command ended well (a failure flinched above): it hops where it stands.
+			m = m.crouch(p, p.X, p.Y)
 		case (s.Keys > 0 || s.Changed) && quiet >= quietTime:
 			// Curious: it stands, faces the cursor, and chooses again a little later. A key counts
 			// as a change does: on Enter zsh first writes a mode change, so the key's step sees no

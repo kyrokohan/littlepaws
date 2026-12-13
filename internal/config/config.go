@@ -12,8 +12,9 @@ import (
 
 // File is what a config file says. A key it leaves out is the zero value.
 type File struct {
-	Hotkey string
-	Pets   []Pet
+	Hotkey  string
+	NoReact bool // react = false
+	Pets    []Pet
 }
 
 // Pet is one [[pet]] table.
@@ -22,16 +23,24 @@ type Pet struct {
 	Size        int
 }
 
-// key is a key a file may hold: where it goes, and whether its value is a whole number or a
-// quoted string.
+// key is a key a file may hold: where it goes, and the kind of its value.
 type key struct {
 	name string
 	pet  bool
-	num  bool
+	kind valueKind
 }
 
+// valueKind is what a key's value is.
+type valueKind uint8
+
+const (
+	str  valueKind = iota // a quoted string
+	num                   // a whole number above 0
+	flag                  // true or false
+)
+
 // keys are the keys a file may hold, the file's own first, then a pet's.
-var keys = []key{{"hotkey", false, false}, {"kind", true, false}, {"color", true, false}, {"size", true, true}}
+var keys = []key{{"hotkey", false, str}, {"react", false, flag}, {"kind", true, str}, {"color", true, str}, {"size", true, num}}
 
 // Keys lists the keys a file may hold, in the order keys has them.
 func Keys() []string {
@@ -42,8 +51,8 @@ func Keys() []string {
 	return names
 }
 
-// Parse reads a file: comments, `key = value` lines whose value is a quoted string with no `\` or
-// a whole number above 0, and [[pet]] tables. Any other line, or a key it does not know or has
+// Parse reads a file: comments, `key = value` lines whose value is a quoted string with no `\`,
+// a whole number above 0, or true or false, and [[pet]] tables. Any other line, or a key it does not know or has
 // already seen in its table, is an error naming the line, and the File is then empty.
 func Parse(b []byte) (File, error) {
 	var f File
@@ -74,13 +83,16 @@ func Parse(b []byte) (File, error) {
 			return File{}, fmt.Errorf("line %d: %s is set twice", n, name)
 		}
 		seen[name] = true
-		s, num, err := parseValue(strings.TrimSpace(value), k.num)
+		s, num, err := parseValue(strings.TrimSpace(value), k.kind)
 		if err != nil {
 			return File{}, fmt.Errorf("line %d: %s %v", n, name, err)
 		}
-		if !k.pet {
+		switch {
+		case name == "hotkey":
 			f.Hotkey = s
-		} else {
+		case name == "react":
+			f.NoReact = num == 0
+		default:
 			p := &f.Pets[len(f.Pets)-1]
 			switch name {
 			case "kind":
@@ -113,10 +125,20 @@ func shown(name string) string {
 	return strconv.Quote(name)
 }
 
-// parseValue reads a value and the comment it may end with: a quoted string, or with num a whole
-// number above 0. The error reads after the key's name.
-func parseValue(v string, num bool) (string, int, error) {
-	if !num {
+// parseValue reads a value of kind k and the comment it may end with: a quoted string; a whole
+// number above 0; or true or false, as 1 or 0. The error reads after the key's name.
+func parseValue(v string, k valueKind) (string, int, error) {
+	if k == flag {
+		word := v[:len(v)-len(strings.TrimLeft(v, "aeflrstu"))]
+		if (word != "true" && word != "false") || !onlyComment(v[len(word):]) {
+			return "", 0, errors.New("needs true or false")
+		}
+		if word == "true" {
+			return "", 1, nil
+		}
+		return "", 0, nil
+	}
+	if k == str {
 		if !strings.HasPrefix(v, `"`) {
 			return "", 0, errors.New("needs a quoted string")
 		}
