@@ -25,7 +25,7 @@ func solid(coat, stripes, closed, muzzle, eyes uint8) palette {
 var coats = [NumCoats]palette{
 	//            coat stripes and tail tip; closed eyes; muzzle and paws; eyes
 	Orange: solid(215, 173, 173, 255, 16),
-	Black:  solid(16, 16, 238, 16, 192), // all black, closed eyes charcoal; on a dark theme its eyes and nose show most
+	Black:  solid(16, 16, 238, 16, 178), // all black, closed eyes charcoal; golden eyes, as a brighter yellow glows bigger on black
 	Grey:   solid(248, 240, 240, 255, 16),
 	White:  solid(255, 248, 248, 255, 16),
 	Calico: {'o': 255, 'a': 208, 'b': 238, 'g': 245, 'd': 94, 'c': 94, 'w': 255, 'k': 16, 'p': nose},
