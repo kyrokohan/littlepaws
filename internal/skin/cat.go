@@ -11,12 +11,12 @@ const (
 	NumCoats
 )
 
-// coats colour the cat's art: side-on, its head turned to you, its tail up, with a white muzzle
-// and paws. Every nose is the same pink, which the heart over a petted cat matches.
+// coats colour the cat's art: side-on, its head turned to you, its tail up. Every nose is the same
+// pink, which the heart over a petted cat matches.
 var coats = [NumCoats]palette{
 	//      coat      stripes, tail tip, closed eyes; muzzle, paws; eyes;  nose
 	Orange: {'o': 215, 'd': 173, 'w': 255, 'k': 16, 'p': 211},
-	Black:  {'o': 238, 'd': 244, 'w': 255, 'k': 220, 'p': 211}, // charcoal, or it vanishes on a dark theme
+	Black:  {'o': 238, 'd': 235, 'w': 238, 'k': 71, 'p': 211}, // charcoal all over, or it vanishes on a dark theme; green eyes
 	Grey:   {'o': 248, 'd': 240, 'w': 255, 'k': 16, 'p': 211},
 	White:  {'o': 255, 'd': 248, 'w': 255, 'k': 16, 'p': 211},
 }
