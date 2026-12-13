@@ -8,17 +8,27 @@ const (
 	Black
 	Grey
 	White
+	Calico // white, with patches of orange, black and grey, and brown stripes
 	NumCoats
 )
 
-// coats colour the cat's art: side-on, its head turned to you, its tail up, with a white muzzle
-// and paws. Every nose is the same pink, which the heart over a petted cat matches.
+// nose is every cat's nose: the pink the heart over a petted cat matches.
+const nose = 211
+
+// solid is a coat of one colour: the calico's patches, 'a', 'b' and 'g' in the art, are the coat
+// too, so a solid cat shows none.
+func solid(coat, stripes, muzzle, eyes uint8) palette {
+	return palette{'o': coat, 'a': coat, 'b': coat, 'g': coat, 'd': stripes, 'w': muzzle, 'k': eyes, 'p': nose}
+}
+
+// coats colour the cat's art: side-on, its head turned to you, its tail up.
 var coats = [NumCoats]palette{
-	//      coat      stripes, tail tip, closed eyes; muzzle, paws; eyes;  nose
-	Orange: {'o': 215, 'd': 173, 'w': 255, 'k': 16, 'p': 211},
-	Black:  {'o': 238, 'd': 244, 'w': 255, 'k': 220, 'p': 211}, // charcoal, or it vanishes on a dark theme
-	Grey:   {'o': 248, 'd': 240, 'w': 255, 'k': 16, 'p': 211},
-	White:  {'o': 255, 'd': 248, 'w': 255, 'k': 16, 'p': 211},
+	//            coat stripes, tail tip, closed eyes; muzzle, paws; eyes
+	Orange: solid(215, 173, 255, 16),
+	Black:  solid(238, 235, 238, 71), // charcoal all over, or it vanishes on a dark theme; green eyes
+	Grey:   solid(248, 240, 255, 16),
+	White:  solid(255, 248, 255, 16),
+	Calico: {'o': 255, 'a': 208, 'b': 238, 'g': 245, 'd': 94, 'w': 255, 'k': 16, 'p': nose},
 }
 
 // Cats are the cats by coat, then 3 rows tall (10 columns, its feet the middle 4) and 4 rows tall
@@ -37,68 +47,68 @@ var (
 )
 
 // catArt is the cat 3 rows tall. A line is a half row, so the art looks twice as tall here as on
-// screen.
+// screen. 'o' is the coat; 'a', 'b' and 'g' are where the calico has its patches.
 var catArt = [NumPoses][]string{
 	Idle: {catIdle},
 	Walk: {catIdle, catStep},
 	Jump: {`
-		.....o...o
-		.....ooooo
-		do...okoko
-		.oodoowpwo
-		..oooooow.
+		.....a...b
+		.....aaobb
+		dg...akokb
+		.bbdoowpwo
+		..aaoooow.
 		.w........`},
 	Fall: {`
-		d....o...o
-		o....ooooo
-		o....okoko
-		.oodoowpwo
-		.oooooooo.
+		d....a...b
+		g....aaobb
+		g....akokb
+		.bbdoowpwo
+		.aaaooooo.
 		.w.w..w.w.`},
 	Land: {`
 		..........
-		.....o...o
-		.....ooooo
-		d....okoko
-		.oodoowpwo
-		.owoooowo.`},
+		.....a...b
+		.....aaobb
+		d....akokb
+		.bbdoowpwo
+		.awoooowo.`},
 	Sit: {`
-		.....o...o
-		.....ooooo
-		.....okoko
-		....oowpwo
-		...oooooo.
-		.doooow.w.`},
+		.....a...b
+		.....aaobb
+		.....akokb
+		....bowpwo
+		...baaooo.
+		.dgaaow.w.`},
 	Sleep: {`
 		..........
 		..........
-		....o...o.
-		..ooooooo.
-		..ooododo.
-		..doowpwo.`},
+		....a...b.
+		..bbaaobb.
+		..gaadodb.
+		..dgowpwo.`},
 	Startled: {`
-		d....o...o
-		d.oo.ooooo
-		doooookoko
-		.ooooowpwo
+		d....a...b
+		d.bb.aaobb
+		dgbbaakokb
+		.aaooowpwo
 		...o..o...
 		...w..w...`},
 }
 
 const (
 	catIdle = `
-		.....o...o
-		d....ooooo
-		o....okoko
-		.oodoowpwo
-		..ooooooo.
+		.....a...b
+		d....aaobb
+		g....akokb
+		.bbdoowpwo
+		..aaooooo.
 		...w..w...`
 	catStep = `
-		.....o...o
-		.....ooooo
-		d....okoko
-		ooodoowpwo
-		..ooooooo.
+		.....a...b
+		.....aaobb
+		d....akokb
+		gbbdoowpwo
+		..aaooooo.
 		....ww....`
 )
 
@@ -107,78 +117,78 @@ var cat4Art = [NumPoses][]string{
 	Idle: {cat4Idle},
 	Walk: {cat4Idle, cat4Step},
 	Jump: {`
-		.....o.....o
-		.....oo...oo
-		.....ooooooo
-		do...ookokoo
-		.oodooowpwoo
-		..ooooooooow
-		.oooooooooo.
+		.....a.....b
+		.....aa...bb
+		.....aaaobbb
+		dg...aakokbb
+		.bbdoaowpwob
+		..aaaoooooow
+		.aaoooooooo.
 		.w..........`},
 	Fall: {`
-		d....o.....o
-		o....oo...oo
-		o....ooooooo
-		o....ookokoo
-		.oodooowpwoo
-		.oooooooooo.
-		.oooooooooo.
+		d....a.....b
+		g....aa...bb
+		g....aaaobbb
+		g....aakokbb
+		.bbdoaowpwob
+		.aaaooooooo.
+		.aaoooooooo.
 		.w.w....w.w.`},
 	Land: {`
 		............
-		.....o.....o
-		.....oo...oo
-		.....ooooooo
-		d....ookokoo
-		.oodooowpwoo
-		.oooooooooo.
-		.owwoooowwo.`},
+		.....a.....b
+		.....aa...bb
+		.....aaaobbb
+		d....aakokbb
+		.bbdoaowpwob
+		.aaaooooooo.
+		.awwoooowwo.`},
 	Sit: {`
-		.....o.....o
-		.....oo...oo
-		.....ooooooo
-		.....ookokoo
-		....ooowpwoo
-		...oooooooo.
-		..ooooooooo.
-		.dooooow.w..`},
+		.....a.....b
+		.....aa...bb
+		.....aaaobbb
+		.....aakokbb
+		....baowpwob
+		...bbaaoooo.
+		..baaaooooo.
+		.dgaaoow.w..`},
 	Sleep: {`
 		............
 		............
 		............
-		....o.....o.
-		....oo...oo.
-		..ooooooooo.
-		..oooododoo.
-		.ddooowpwoo.`},
+		....a.....b.
+		....aa...bb.
+		..bbaaaobbb.
+		..ggaadodbb.
+		.ddgoowpwob.`},
 	Startled: {`
-		d....o.....o
-		d....oo...oo
-		d.oo.ooooooo
-		dooooookokoo
-		.oooooowpwoo
-		..oooooooo..
+		d....a.....b
+		d....aa...bb
+		d.bb.aaaobbb
+		dgbboaakokbb
+		.aaoooowpwob
+		..aaoooooo..
 		...o.o..o.o.
 		...w.w..w.w.`},
 }
 
 const (
 	cat4Idle = `
-		.....o.....o
-		.....oo...oo
-		d....ooooooo
-		o....ookokoo
-		.oodooowpwoo
-		..ooooooooo.
-		..ooooooooo.
+		.....a.....b
+		.....aa...bb
+		d....aaaobbb
+		g....aakokbb
+		.bbdoaowpwob
+		..aaaoooooo.
+		..aaooooooo.
 		...ww...ww..`
 	cat4Step = `
-		.....o.....o
-		.....oo...oo
-		.....ooooooo
-		d....ookokoo
-		ooodooowpwoo
-		..ooooooooo.
-		..ooooooooo.
+		.....a.....b
+		.....aa...bb
+		.....aaaobbb
+		d....aakokbb
+		gbbdoaowpwob
+		..aaaoooooo.
+		..aaooooooo.
 		....ww.ww...`
 )

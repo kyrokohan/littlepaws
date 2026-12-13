@@ -37,7 +37,7 @@ import (
 const envPID = "LITTLEPAWS_PID"
 
 // colors name the cat's coats, as the config file and -poses do. Orange is the default.
-var colors = [skin.NumCoats]string{skin.Orange: "orange", skin.Black: "black", skin.Grey: "grey", skin.White: "white"}
+var colors = [skin.NumCoats]string{skin.Orange: "orange", skin.Black: "black", skin.Grey: "grey", skin.White: "white", skin.Calico: "calico"}
 
 // sizes are how many rows tall -size may make the cat, the default first: skin.Cats' order.
 var sizes = [2]int{3, 4}
@@ -144,7 +144,7 @@ func chooseFile(f config.File) (choice, error) {
 			i = int(skin.Grey)
 		}
 		if i < 0 {
-			return c, fmt.Errorf("color %.24q is not orange, black, grey or white", p.Color)
+			return c, fmt.Errorf("color %.24q is not orange, black, grey, white or calico", p.Color)
 		}
 		c.coat = skin.Coat(i)
 	}
