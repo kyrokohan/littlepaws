@@ -133,6 +133,11 @@ func TestPosesNamesEveryFrame(t *testing.T) {
 	if got, want := strings.Count(out, "sleep"), len(sheets); got != want {
 		t.Errorf("sleep shows %d times, want %d", got, want)
 	}
+	for c, color := range colors {
+		if color == "" || strings.Count(out, color+" cat, -size") != len(sizes) {
+			t.Errorf("coat %d (%q) is not on the sheet in every size", c, color)
+		}
+	}
 }
 
 // Under Terminal.app glonk draws whole cells, and so does -poses.
@@ -147,11 +152,18 @@ func TestPosesInTerminalApp(t *testing.T) {
 	}
 }
 
-// -size n gives a cat n rows tall.
+// -size n gives a cat n rows tall, in every colour, and no other size gives a cat.
 func TestSizes(t *testing.T) {
-	for n, s := range sizes {
-		if s.H != 2*n {
-			t.Errorf("-size %d gives a cat %d half rows tall", n, s.H)
+	for c := range skin.NumCoats {
+		for _, n := range sizes {
+			if s := catSkin(c, n); s == nil || s.H != 2*n {
+				t.Errorf("%s, -size %d: %+v, want a cat %d half rows tall", colors[c], n, s, 2*n)
+			}
+		}
+		for _, n := range []int{0, 2, 5} {
+			if catSkin(c, n) != nil {
+				t.Errorf("%s, -size %d gives a cat", colors[c], n)
+			}
 		}
 	}
 }
@@ -193,7 +205,8 @@ func TestPetCells(t *testing.T) {
 	}
 
 	// Every frame of every cat, at both offsets: a cell where the frame has a pixel, and only there.
-	for n, s := range sizes {
+	for _, sh := range sheets {
+		s := sh.s
 		fb, err := engine.NewFrameBuffer(s.W, s.H/2+1)
 		if err != nil {
 			t.Fatal(err)
@@ -212,7 +225,7 @@ func TestPetCells(t *testing.T) {
 							for x := range s.W {
 								has := !frame.At(x, 2*y-top).IsDefault() || !frame.At(x, 2*y+1-top).IsDefault()
 								if got[[2]int{x, y}] != has {
-									t.Errorf("-size %d, %v %d, left %t, %d pixel down: cell %d,%d drawn %t, has a pixel %t", n, p, i, left, top, x, y, !has, has)
+									t.Errorf("%s, %v %d, left %t, %d pixel down: cell %d,%d drawn %t, has a pixel %t", sh.name, p, i, left, top, x, y, !has, has)
 								}
 							}
 						}
