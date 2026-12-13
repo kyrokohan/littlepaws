@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/kyrokohan/littlepaws/internal/config"
 )
 
 // seesText are the packages that can see text or keys: what the terminal shows or what is typed.
@@ -231,5 +233,53 @@ func TestInputHandsOutACount(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("internal/input exports %v, want %v", got, want)
+	}
+}
+
+// tableRows returns the rows of the first table under the heading "## " + section in the markdown
+// file at path, header and divider left out.
+func tableRows(t *testing.T, path, section string) []string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(b), "\n## "+section+"\n")
+	if !ok {
+		t.Fatalf("%s: no section %q", path, section)
+	}
+	var rows []string
+	for _, line := range strings.Split(rest, "\n") {
+		switch {
+		case strings.HasPrefix(line, "|"):
+			rows = append(rows, line)
+		case len(rows) > 0, strings.HasPrefix(line, "## "):
+			if len(rows) < 3 {
+				t.Fatalf("%s: no table under %q", path, section)
+			}
+			return rows[2:]
+		}
+	}
+	t.Fatalf("%s: no end to the table under %q", path, section)
+	return nil
+}
+
+// The README's config table names the keys the reader takes, in its order, and no others.
+func TestReadmeNamesEveryConfigKey(t *testing.T) {
+	var got []string
+	for _, row := range tableRows(t, "README.md", "Config") {
+		cell, _, _ := strings.Cut(strings.TrimPrefix(row, "| "), " |")
+		got = append(got, strings.Trim(cell, "`"))
+	}
+	if want := config.Keys(); !slices.Equal(got, want) {
+		t.Errorf("README.md's config keys are %q; the reader takes %q", got, want)
+	}
+}
+
+// "What littlepaws reads" is the same table, word for word, in the README and docs/DESIGN.md.
+func TestReadmeTableMatchesDesign(t *testing.T) {
+	readme, design := tableRows(t, "README.md", "What littlepaws reads"), tableRows(t, filepath.Join("docs", "DESIGN.md"), "What littlepaws reads")
+	if !slices.Equal(readme, design) {
+		t.Errorf("the tables differ:\nREADME.md:\n%s\ndocs/DESIGN.md:\n%s", strings.Join(readme, "\n"), strings.Join(design, "\n"))
 	}
 }
