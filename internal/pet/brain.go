@@ -33,6 +33,7 @@ const (
 	sleepyAfter = 90 * time.Second        // after this long quiet, a rest that ends starts again where it is
 	sleepyRest  = 30 * time.Second        // how long each of those rests lasts
 	longTime    = 5 * time.Second         // a command that ran this long and ends well makes a resting pet hop
+	pounceGap   = 10 * time.Second        // after a pounce at a word, a pet pounces at no other for this long
 )
 
 // act is what a mind is doing.
@@ -49,13 +50,16 @@ const (
 
 // Senses is what a pet senses besides the terrain: how many times keys went to the shell since
 // its last step, never which keys, whether the terrain or the cursor changed since then, and
-// whether a command the shell marked ended, with its exit status and how long it ran.
+// whether a command the shell marked ended, with its exit status and how long it ran, and a
+// listed word that newly shows: its number, from 1, and the cell it starts in.
 type Senses struct {
-	Keys    int
-	Changed bool
-	Ended   bool
-	Status  int
-	Took    time.Duration
+	Keys         int
+	Changed      bool
+	Ended        bool
+	Status       int
+	Took         time.Duration
+	Word         int
+	WordX, WordY int
 }
 
 // Mind is what a pet is doing and how it shows it: the pose, frame and facing to draw, and the
@@ -73,6 +77,7 @@ type Mind struct {
 	rested time.Duration // how long the rest has lasted
 	purr   time.Duration // how long it still purrs
 	quiet  time.Duration // how long since a key or a change
+	cool   time.Duration // how long until it may pounce at a word again
 	rng    rand.PCG
 }
 
@@ -86,6 +91,7 @@ func NewMind(seed uint64) Mind { return Mind{rng: *rand.NewPCG(seed, 0)} }
 func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (Mind, Pet) {
 	m.calm = max(m.calm-dt, 0)
 	m.purr = max(m.purr-dt, 0)
+	m.cool = max(m.cool-dt, 0)
 	// All of dt is quiet up to this step, however long it slept, and this step's senses end it.
 	quiet := m.quiet + dt
 	m.quiet = quiet
@@ -117,6 +123,8 @@ func Think(m Mind, p Pet, t Terrain, taken []Box, s Senses, dt time.Duration) (M
 		case s.Ended && s.Took >= longTime && t.lands(p, p.X, p.Y):
 			// A long command ended well (a failure flinched above): it hops where it stands.
 			m = m.crouch(p, p.X, p.Y)
+		case s.Word > 0 && m.cool == 0:
+			m = m.pounce(p, t, s.WordX, s.WordY)
 		case (s.Keys > 0 || s.Changed) && quiet >= quietTime:
 			// Curious: it stands, faces the cursor, and chooses again a little later. A key counts
 			// as a change does: on Enter zsh first writes a mode change, so the key's step sees no
@@ -225,6 +233,19 @@ func (t Terrain) near(p Pet) bool {
 	b := p.Box()
 	return t.CursorY >= b.Y>>1 && t.CursorY <= (b.Y+b.H-1)>>1 &&
 		t.CursorX >= p.X-typingGap && t.CursorX < p.X+p.W+typingGap
+}
+
+// pounce starts a crouch before a jump at the word whose first cell is x, y: feet on the top
+// edge of its row, the first foot over its first letter. Out of reach, it only stands and faces
+// the word. Either way it pounces at no other word for pounceGap.
+func (m Mind) pounce(p Pet, t Terrain, x, y int) Mind {
+	m.cool = pounceGap
+	if y*2 < p.H || !reaches(p, y*2) {
+		m.rested, m.left = 0, lookTime
+		m.Left = x < p.X+p.W/2
+		return m
+	}
+	return m.crouch(p, max(min(x-p.FootL, t.Cols-1-p.W), 0), y*2)
 }
 
 // crouch starts a crouch before a jump to the spot with its box's left column at x and its feet

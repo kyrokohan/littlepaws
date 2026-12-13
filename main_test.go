@@ -1033,18 +1033,22 @@ func TestZshHookRuns(t *testing.T) {
 	}
 }
 
-// Through the real overlay: a failed command makes a resting cat flinch, unless react = false, or
-// it ended while the pets were hidden.
+// Through the real overlay: a failed command makes a resting cat flinch, and a word makes it
+// pounce, unless react = false, or it came while the pets were hidden.
 func TestReactOff(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		out     string
 		noReact bool
 		hidden  bool
-		want    bool // it flinches
+		want    bool // it reacts
 	}{
-		{"react on", false, false, true},
-		{"react = false", true, false, false},
-		{"hidden", false, true, false},
+		{"react on", "\x1b]133;C\x07\x1b]133;D;1\x07", false, false, true},
+		{"react = false", "\x1b]133;C\x07\x1b]133;D;1\x07", true, false, false},
+		{"hidden", "\x1b]133;C\x07\x1b]133;D;1\x07", false, true, false},
+		{"a word", "\x1b[6;10Hpanic\x1b[H", false, false, true},
+		{"a word, react = false", "\x1b[6;10Hpanic\x1b[H", true, false, false},
+		{"a word, hidden", "\x1b[6;10Hpanic\x1b[H", false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TERM_PROGRAM", "")
@@ -1058,13 +1062,14 @@ func TestReactOff(t *testing.T) {
 			}
 			w.noReact = tc.noReact
 			thinkUntil(t, w, "resting", func(c critter) bool { return c.mind.Rest() > 0 })
-			ov.Write([]byte("\x1b]133;C\x07\x1b]133;D;1\x07"))
+			ov.Write([]byte(tc.out))
 			if tc.hidden {
 				w.hide()
 			}
+			before := w.all[0].mind.Pose
 			w.step(pet.Tick)
-			if got := w.all[0].mind.Pose == skin.Startled; got != tc.want {
-				t.Errorf("after a failed command it shows %v; flinched %t, want %t", w.all[0].mind.Pose, got, tc.want)
+			if got := w.all[0].mind.Pose != before; got != tc.want {
+				t.Errorf("it showed %v, then %v; reacted %t, want %t", before, w.all[0].mind.Pose, got, tc.want)
 			}
 		})
 	}
